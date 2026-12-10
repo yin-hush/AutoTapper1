@@ -19,6 +19,8 @@ object AutoTapperConfig {
     const val KEY_LANGUAGE_MODE = "language_mode"
     const val KEY_DEFAULT_HOLD_DURATION_MS = "default_hold_duration_ms"
     const val KEY_DEFAULT_POINT_REPEAT = "default_point_repeat"
+    const val KEY_DEFAULT_HOLD_ACTION_MS = "default_hold_action_ms"
+    const val KEY_DEFAULT_SWIPE_MS = "default_swipe_ms"
 
     const val THEME_SYSTEM = "system"
     const val THEME_LIGHT = "light"
@@ -103,7 +105,11 @@ object AutoTapperConfig {
         swipeDurationMs: Long
     ): List<TapPoint> {
         val type = TapPoint.normalizeType(actionType)
-        val hold = if (type == TapPoint.TYPE_HOLD) TapPoint.HOLD_DURATION_MS else getDefaultHoldDuration(context)
+        val hold = if (type == TapPoint.TYPE_HOLD) {
+            getDefaultHoldActionMs(context)
+        } else {
+            getDefaultHoldDuration(context)
+        }
         val point = TapPoint(
             x = x,
             y = y,
@@ -112,10 +118,14 @@ object AutoTapperConfig {
             actionType = type,
             endX = if (type == TapPoint.TYPE_SWIPE) endX else -1,
             endY = if (type == TapPoint.TYPE_SWIPE) endY else -1,
-            swipeDurationMs = swipeDurationMs.coerceIn(
-                TapPoint.MIN_SWIPE_DURATION_MS,
-                TapPoint.MAX_SWIPE_DURATION_MS
-            )
+            swipeDurationMs = if (type == TapPoint.TYPE_SWIPE) {
+                swipeDurationMs.coerceIn(
+                    TapPoint.MIN_SWIPE_DURATION_MS,
+                    TapPoint.MAX_SWIPE_DURATION_MS
+                )
+            } else {
+                getDefaultSwipeMs(context)
+            }
         )
         val points = loadPoints(context) + point
         savePoints(context, points)
@@ -229,13 +239,29 @@ object AutoTapperConfig {
             .apply()
     }
 
+    fun getDefaultHoldActionMs(context: Context): Long =
+        prefs(context).getLong(KEY_DEFAULT_HOLD_ACTION_MS, TapPoint.HOLD_DURATION_MS)
+            .coerceIn(MIN_HOLD_DURATION_MS, MAX_HOLD_DURATION_MS)
+
+    fun getDefaultSwipeMs(context: Context): Long =
+        prefs(context).getLong(KEY_DEFAULT_SWIPE_MS, TapPoint.DEFAULT_SWIPE_DURATION_MS)
+            .coerceIn(TapPoint.MIN_SWIPE_DURATION_MS, TapPoint.MAX_SWIPE_DURATION_MS)
+
+    /**
+     * 把默认参数套用到点位：只更新普通点击点位的按压时长，
+     * 长按固定 600ms、滑动按自身时长执行，均不被通用按压值覆盖。
+     */
     fun applyDefaultPointSettingsToAll(context: Context) {
         val hold = getDefaultHoldDuration(context)
         val repeats = getDefaultPointRepeat(context)
         savePoints(
             context,
             loadPoints(context).map { point ->
-                point.copy(holdDurationMs = hold, repeatCount = repeats)
+                when (TapPoint.normalizeType(point.actionType)) {
+                    TapPoint.TYPE_HOLD -> point.copy(repeatCount = repeats)
+                    TapPoint.TYPE_SWIPE -> point.copy(repeatCount = repeats)
+                    else -> point.copy(holdDurationMs = hold, repeatCount = repeats)
+                }
             }
         )
     }
@@ -401,13 +427,17 @@ object AutoTapperConfig {
 
 /**
  * 手势穿透开关。AutoClickService 在注入手势前同步调用，
- * 保证悬浮窗在手势真正派发之前已经变为可穿透，不会点到悬浮窗本身。
+ * 所有悬浮窗口（竖条、箭头、序号、详情、虚线层）统一穿透到下层应用。
+ * 状态用原子布尔保存，新建窗口时也会遵循当前穿透状态。
  */
 object OverlayTouchController {
     @Volatile
     var setPassthrough: ((Boolean) -> Unit)? = null
+    @Volatile
+    var passthroughActive: Boolean = false
 
     fun apply(enabled: Boolean) {
+        passthroughActive = enabled
         setPassthrough?.invoke(enabled)
     }
 }

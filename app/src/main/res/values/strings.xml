@@ -188,9 +188,13 @@
     <string name="overlay_setting_interval">Interval ms</string>
     <string name="overlay_setting_random">Random ms</string>
     <string name="overlay_setting_rounds">Rounds (0 = ∞)</string>
-    <string name="overlay_setting_hold">Hold ms</string>
+    <string name="overlay_setting_hold">Tap hold ms</string>
+    <string name="overlay_setting_hold_action">Long press ms</string>
+    <string name="overlay_setting_swipe_ms">Swipe ms</string>
+    <string name="overlay_section_rhythm">Rhythm</string>
+    <string name="overlay_section_actions">Action defaults · for new points</string>
     <string name="overlay_setting_repeat">Taps per point</string>
-    <string name="overlay_settings_apply_all">Saving applies hold duration and tap count to all current and newly added points.</string>
+    <string name="overlay_settings_apply_all">Tap hold and tap count apply to all points. Long press and swipe durations are defaults for new points only.</string>
     <string name="overlay_settings_save_desc">Save quick settings</string>
     <string name="overlay_settings_invalid">Check the values: interval ≥ 100, random/rounds ≥ 0, hold 20–10000, taps 1–9999.</string>
     <string name="overlay_settings_saved">Controller settings saved and applied.</string>

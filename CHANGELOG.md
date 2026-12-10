@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.3
+
+- Gesture passthrough now covers every overlay window (bar, arrows, badges, detail cards, swipe lines, picker layer), not just the bar, so script taps land on the app underneath even where the overlay sits.
+- The controller stays fully interactive while running: buttons and dragging still work, with a distinct running color.
+- Position is now locked strictly to the user's drop point;形态切换 and content changes never move it.
+- Long-press duration is independent and no longer overwritten by the generic hold setting.
+- Redesigned the quick-settings panel: global rhythm cards plus separate action defaults for tap, long press and swipe.
+- Added configurable default long-press and swipe durations for new points.
+
+
 ## 1.5.2
 
 - Fixed: editing a point no longer crashes the overlay service (the dialog now uses a themed context with an exception guard).

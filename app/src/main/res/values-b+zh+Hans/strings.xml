@@ -188,9 +188,13 @@
     <string name="overlay_setting_interval">间隔 ms</string>
     <string name="overlay_setting_random">随机 ms</string>
     <string name="overlay_setting_rounds">轮数（0 = 无限）</string>
-    <string name="overlay_setting_hold">按压 ms</string>
+    <string name="overlay_setting_hold">点击按压 ms</string>
+    <string name="overlay_setting_hold_action">长按 ms</string>
+    <string name="overlay_setting_swipe_ms">滑动 ms</string>
+    <string name="overlay_section_rhythm">节奏</string>
+    <string name="overlay_section_actions">动作默认值 · 新增点位时套用</string>
     <string name="overlay_setting_repeat">每点连点</string>
-    <string name="overlay_settings_apply_all">保存后，按压时长和连点次数会统一应用到全部已有点位与新点位。</string>
+    <string name="overlay_settings_apply_all">点击按压与连点次数会应用到全部点位；长按与滑动时长仅作为新增点位的默认值。</string>
     <string name="overlay_settings_save_desc">保存快捷参数</string>
     <string name="overlay_settings_invalid">请检查数值：间隔 ≥ 100，随机/轮数 ≥ 0，按压 20–10000，连点 1–9999。</string>
     <string name="overlay_settings_saved">控制器参数已保存并应用。</string>

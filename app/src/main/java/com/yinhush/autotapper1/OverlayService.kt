@@ -58,6 +58,8 @@ class OverlayService : Service() {
     private var controlHostView: FrameLayout? = null
     private var collapsedHandleView: ImageView? = null
     private var controllerView: View? = null
+    private var controllerBarView: LinearLayout? = null
+    private val passthroughOriginalTouchable: MutableMap<View, Boolean> = mutableMapOf()
     private var playButtonView: ImageView? = null
     private var addButtonView: ImageView? = null
     private var clearButtonView: ImageView? = null
@@ -413,6 +415,7 @@ class OverlayService : Service() {
         statusDotPulsing = false
         statusCapsuleVisible = false
         controllerView = null
+        controllerBarView = null
         collapsedHandleView = null
         playButtonView = null
         addButtonView = null
@@ -532,14 +535,14 @@ class OverlayService : Service() {
         hideMarkers()
 
         val x = if (userAnchorX >= 0) {
-            userAnchorX.coerceIn(0, maxOf(0, screenWidth - dp(48)))
+            userAnchorX
         } else if (dockOnRight) {
             screenWidth - dp(48) - dp(8)
         } else {
             dp(8)
         }
         val y = when {
-            userAnchorY >= 0 -> userAnchorY.coerceIn(0, maxOf(0, screenHeight - dp(48)))
+            userAnchorY >= 0 -> userAnchorY
             collapsedAnchorY >= 0 -> collapsedAnchorY
             floatY >= 0 -> floatY
             else -> (screenHeight - dp(48)) / 2
@@ -569,7 +572,7 @@ class OverlayService : Service() {
         isControllerExpanded = true
 
         val x = when {
-            userAnchorX >= 0 -> userAnchorX.coerceIn(0, maxOf(0, screenWidth - dp(56)))
+            userAnchorX >= 0 -> userAnchorX
             wasExpanded && floatX >= 0 -> floatX
             dockOnRight -> (screenWidth - dp(56) - dp(8)).coerceAtLeast(0)
             else -> dp(8)
@@ -757,6 +760,7 @@ class OverlayService : Service() {
             collapsedHandleView = anchor as ImageView
         } else {
             val bar = LinearLayout(this).apply {
+                controllerBarView = this
                 layoutParams = LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT)
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -1064,9 +1068,17 @@ class OverlayService : Service() {
             R.string.overlay_setting_rounds,
             prefs.getInt(AutoTapperConfig.KEY_REPEAT_COUNT, 0).toString()
         )
-        val hold = buildSettingField(
+        val tapHold = buildSettingField(
             R.string.overlay_setting_hold,
             AutoTapperConfig.getDefaultHoldDuration(this).toString()
+        )
+        val holdAction = buildSettingField(
+            R.string.overlay_setting_hold_action,
+            AutoTapperConfig.getDefaultHoldActionMs(this).toString()
+        )
+        val swipeMs = buildSettingField(
+            R.string.overlay_setting_swipe_ms,
+            AutoTapperConfig.getDefaultSwipeMs(this).toString()
         )
         val pointRepeat = buildSettingField(
             R.string.overlay_setting_repeat,
@@ -1081,11 +1093,19 @@ class OverlayService : Service() {
                 radiusDp = 14f
             )
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            // 设置面板展开在竖直条内侧，固定宽度
             layoutParams = LinearLayout.LayoutParams(
                 dp(248),
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
+        }
+        fun sectionTitle(res: Int) {
+            panel.addView(TextView(this).apply {
+                text = getString(res)
+                setTextColor(color(R.color.primary))
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(0, dp(10), 0, dp(2))
+            })
         }
         panel.addView(TextView(this).apply {
             text = getString(R.string.overlay_settings_title)
@@ -1093,9 +1113,12 @@ class OverlayService : Service() {
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
         })
+        sectionTitle(R.string.overlay_section_rhythm)
         panel.addView(buildSettingRow(interval.first, random.first))
-        panel.addView(buildSettingRow(hold.first, pointRepeat.first))
-        panel.addView(buildSettingRow(rounds.first, null))
+        panel.addView(buildSettingRow(rounds.first, pointRepeat.first))
+        sectionTitle(R.string.overlay_section_actions)
+        panel.addView(buildSettingRow(tapHold.first, holdAction.first))
+        panel.addView(buildSettingRow(swipeMs.first, null))
         panel.addView(TextView(this).apply {
             text = getString(R.string.overlay_settings_apply_all)
             setTextColor(color(R.color.text_secondary))
@@ -1116,8 +1139,10 @@ class OverlayService : Service() {
                             interval.second,
                             random.second,
                             rounds.second,
-                            hold.second,
-                            pointRepeat.second
+                            tapHold.second,
+                            pointRepeat.second,
+                            holdAction.second,
+                            swipeMs.second
                         )
                     }
                 }
@@ -1199,24 +1224,36 @@ class OverlayService : Service() {
         randomInput: EditText,
         roundsInput: EditText,
         holdInput: EditText,
-        pointRepeatInput: EditText
+        pointRepeatInput: EditText,
+        holdActionInput: EditText,
+        swipeInput: EditText
     ) {
         val interval = intervalInput.text.toString().toLongOrNull()
         val random = randomInput.text.toString().toLongOrNull()
         val rounds = roundsInput.text.toString().toIntOrNull()
         val hold = holdInput.text.toString().toLongOrNull()
         val repeats = pointRepeatInput.text.toString().toIntOrNull()
+        val holdAction = holdActionInput.text.toString().toLongOrNull()
+        val swipeMs = swipeInput.text.toString().toLongOrNull()
         val valid = interval != null && interval >= 100L &&
             random != null && random >= 0L && rounds != null && rounds >= 0 &&
             hold != null && hold in AutoTapperConfig.MIN_HOLD_DURATION_MS..
             AutoTapperConfig.MAX_HOLD_DURATION_MS && repeats != null &&
-            repeats in 1..AutoTapperConfig.MAX_POINT_REPEAT
+            repeats in 1..AutoTapperConfig.MAX_POINT_REPEAT &&
+            holdAction != null && holdAction in AutoTapperConfig.MIN_HOLD_DURATION_MS..
+            AutoTapperConfig.MAX_HOLD_DURATION_MS &&
+            swipeMs != null && swipeMs in TapPoint.MIN_SWIPE_DURATION_MS..
+            TapPoint.MAX_SWIPE_DURATION_MS
         if (!valid) {
             Toast.makeText(this, R.string.overlay_settings_invalid, Toast.LENGTH_LONG).show()
             return
         }
         AutoTapperConfig.saveBaseConfig(this, interval!!, random!!, rounds!!)
         AutoTapperConfig.saveDefaultPointSettings(this, hold!!, repeats!!)
+        AutoTapperConfig.prefs(this).edit()
+            .putLong(AutoTapperConfig.KEY_DEFAULT_HOLD_ACTION_MS, holdAction!!)
+            .putLong(AutoTapperConfig.KEY_DEFAULT_SWIPE_MS, swipeMs!!)
+            .apply()
         AutoTapperConfig.applyDefaultPointSettingsToAll(this)
         broadcastPointsChanged()
         refreshControllerState()
@@ -1256,19 +1293,46 @@ class OverlayService : Service() {
     }
 
     /**
-     * 脚本手势执行期间让悬浮窗触摸穿透到下层应用。
-     * 只切换 FLAG_NOT_TOUCHABLE，不改位置和形态；手势结束后恢复，用户仍可点悬浮窗。
+     * 脚本手势执行期间让所有悬浮窗口触摸穿透到下层应用。
+     * 竖条在手势结束后立即恢复可点可拖；标记类窗口在运行时本来就不可点。
      */
     private fun setOverlayTouchPassthrough(enabled: Boolean) {
-        runCatching {
-            val view = controlHostView ?: return@runCatching
-            val params = view.layoutParams as? WindowManager.LayoutParams ?: return@runCatching
-            params.flags = if (enabled) {
-                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            } else {
-                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        if (enabled && passthroughOriginalTouchable.isNotEmpty()) {
+            // 已经处于穿透中，重复调用不做处理
+            return
+        }
+        val views = buildList {
+            controlHostView?.let { add(it) }
+            swipeLayerView?.let { add(it) }
+            pickerView?.let { add(it) }
+            pointMarkers.forEach { set ->
+                add(set.arrow); add(set.badge); add(set.detail)
+                set.endArrow?.let { add(it) }
+                set.endBadge?.let { add(it) }
             }
-            windowManager.updateViewLayout(view, params)
+        }
+        if (enabled) {
+            passthroughOriginalTouchable.clear()
+            views.forEach { view ->
+                val params = view.layoutParams as? WindowManager.LayoutParams ?: return@forEach
+                val wasTouchable =
+                    params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0
+                passthroughOriginalTouchable[view] = wasTouchable
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                runCatching { windowManager.updateViewLayout(view, params) }
+            }
+        } else {
+            views.forEach { view ->
+                val params = view.layoutParams as? WindowManager.LayoutParams ?: return@forEach
+                val wasTouchable = passthroughOriginalTouchable[view] ?: true
+                params.flags = if (wasTouchable) {
+                    params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                } else {
+                    params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                }
+                runCatching { windowManager.updateViewLayout(view, params) }
+            }
+            passthroughOriginalTouchable.clear()
         }
     }
 
@@ -1559,6 +1623,10 @@ class OverlayService : Service() {
             )
             TooltipCompat.setTooltipText(this, contentDescription)
         }
+        controllerBarView?.background = ContextCompat.getDrawable(
+            this,
+            if (isClicking) R.drawable.bg_overlay_bar_running else R.drawable.bg_overlay_bar
+        )
         refreshStatusCapsule(sessionActive)
     }
 
@@ -1952,7 +2020,11 @@ class OverlayService : Service() {
     ): WindowManager.LayoutParams {
         val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+            (if (touchable && !OverlayTouchController.passthroughActive) {
+                0
+            } else {
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            })
         return WindowManager.LayoutParams(
             width,
             height,
@@ -2466,7 +2538,11 @@ class OverlayService : Service() {
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                if (active) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                if (active && !OverlayTouchController.passthroughActive) {
+                    0
+                } else {
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                },
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
