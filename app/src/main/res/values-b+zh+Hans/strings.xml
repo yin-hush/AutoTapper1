@@ -207,6 +207,7 @@
     <string name="overlay_settings_invalid">请检查数值：间隔不小于 5 ms，随机/轮数不小于 0，按压不小于 5 ms，连点 1–9999。</string>
     <string name="overlay_settings_saved">控制器参数已保存并应用。</string>
     <string name="overlay_add_button_desc">添加点位</string>
+    <string name="overlay_expand_button_desc">展开控制器</string>
     <string name="overlay_clear_button_desc">删除最后一个点位</string>
     <string name="overlay_clear_all_button_desc">清空所有点位</string>
     <string name="overlay_play_button_desc">开始点击</string>

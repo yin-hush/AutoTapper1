@@ -207,6 +207,7 @@
     <string name="overlay_settings_invalid">Check the values: interval at least 5 ms, random/rounds at least 0, hold at least 5 ms, taps 1–9999.</string>
     <string name="overlay_settings_saved">Controller settings saved and applied.</string>
     <string name="overlay_add_button_desc">Add tap point</string>
+    <string name="overlay_expand_button_desc">Expand controller</string>
     <string name="overlay_clear_button_desc">Delete last tap point</string>
     <string name="overlay_clear_all_button_desc">Clear all tap points</string>
     <string name="overlay_play_button_desc">Start tapping</string>

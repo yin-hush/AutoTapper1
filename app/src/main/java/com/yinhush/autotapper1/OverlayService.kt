@@ -788,8 +788,11 @@ class OverlayService : Service() {
                     radiusDp = 20f,
                     shape = GradientDrawable.OVAL
                 )
-                setOnClickListener { showPickerTypeDialog() }
-                TooltipCompat.setTooltipText(this, getString(R.string.overlay_add_button_desc))
+                // 收起态的「＋」是展开入口：点它回到完整动作条，不直接添加动作。
+                setOnClickListener {
+                    if (!sessionActive()) showExpandedController()
+                }
+                TooltipCompat.setTooltipText(this, getString(R.string.overlay_expand_button_desc))
                 elevation = 8f
             }
             compact.addView(play)

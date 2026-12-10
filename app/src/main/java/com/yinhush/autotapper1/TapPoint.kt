@@ -36,19 +36,15 @@ data class TapPoint(
         const val MAX_SWIPE_DURATION_MS = MAX_TIME_MS
 
         /**
-         * 双击参数严格照抄 Android 无障碍社区验证过的实现（DslAccessibilityGesture）：
-         * 每一笔按压必须很短（16ms），否则下层把它当成两次长按而非双击；
-         * 首笔延迟 16ms；每笔附带 5~10px 微移产生 MOVE 事件才被识别为双击。
+         * 双击按 Assists 框架方案：两次【独立】dispatchGesture，每笔短按压 25ms，
+         * 两次按下之间间隔 25ms，稳定落在系统 300ms 双击窗口内。
+         * 不能用同一 GestureDescription 的两笔（系统会当成多指，不是两次点击）。
          */
-        const val DOUBLE_TAP_DURATION_MS = 16L
-        const val DOUBLE_TAP_START_MS = 16L
-        /** 两笔之间的间隔，默认 60ms（权威值），可调但下限 5ms。 */
-        const val DEFAULT_DOUBLE_GAP_MS = 60L
+        const val DOUBLE_TAP_DURATION_MS = 25L
+        /** 两次按下之间的间隔，默认 25ms（Assists 值），可调但下限 5ms。 */
+        const val DEFAULT_DOUBLE_GAP_MS = 25L
         const val MIN_DOUBLE_GAP_MS = MIN_TIME_MS
         const val MAX_DOUBLE_GAP_MS = MAX_TIME_MS
-
-        /** 双击每笔附带的微小位移，GestureDetector 需要 MOVE 事件才识别为双击。 */
-        const val DOUBLE_TAP_SLOP_PX = 6L
 
         fun normalizeType(type: String?): String = when (type) {
             TYPE_HOLD -> TYPE_HOLD
