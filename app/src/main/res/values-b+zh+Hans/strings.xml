@@ -33,6 +33,7 @@
     <string name="point_repeat_label">该点连续点击次数</string>
     <string name="point_repeat_help">在进入下一点前，连续点击该点 1–9999 次。</string>
     <string name="point_hold_label">按压时长（毫秒）</string>
+    <string name="point_hold_action_label">长按时长（毫秒）</string>
     <string name="point_hold_help">40 毫秒为普通点击；增大数值可形成长按。</string>
     <string name="point_settings_invalid">请输入不小于 0 的间隔、1–9999 次连点，以及不小于 5 ms 的按压时长。</string>
     <string name="save_changes">保存修改</string>
@@ -98,7 +99,7 @@
     <string name="config_summary_invalid">请输入有效配置：基础间隔至少为 100 毫秒，随机附加延迟和轮数不能留空。</string>
     <string name="config_summary_point_defaults">点位默认：按压 %1$d ms · 连点 %2$d 次</string>
     <string name="config_summary_double_gap">双击默认间隔：%1$d ms</string>
-    <string name="config_summary_action_defaults">长按 %1$d ms · 滑动 %2$d ms · 双击间隔 %3$d ms</string>
+    <string name="config_summary_action_defaults">长按 %1$d ms · 滑动 %2$d ms</string>
     <string name="interval_adjusted_note">你输入的基础间隔低于 100 毫秒，开始时会自动按 100 毫秒处理。</string>
 
     <string name="start_clicking">开始点击</string>

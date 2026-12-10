@@ -21,8 +21,6 @@ class AutoClickService : AccessibilityService() {
     private var isClicking = false
     private var isPaused = false
     private var gestureInFlight = false
-    /** 双击第一拍标记：为 true 时这笔完成后不推进点位，而是延迟派发第二拍。 */
-    private var doubleFirstStroke = false
     private var pendingAction = AutoTapperConfig.PENDING_NONE
     private var sessionGeneration = 0
     private var roundsCompleted = 0
@@ -72,8 +70,7 @@ class AutoClickService : AccessibilityService() {
         gestureInFlight = false
     }
 
-    /** secondStroke=true 表示这是双击的第二拍。 */
-    private fun performClick(secondStroke: Boolean = false) {
+    private fun performClick() {
         if (!isClicking) {
             return
         }
@@ -92,19 +89,14 @@ class AutoClickService : AccessibilityService() {
         broadcastClickState()
         val generation = sessionGeneration
 
-        // 每次只派发【一笔独立手势】：
-        // - 点击/长按：同一点按下并保持 holdDurationMs
-        // - 滑动：起点到终点，duration 即滑动耗时
-        // - 双击：不在同一手势里放两笔（系统当成多指），而是先发一笔 25ms 短点击，
-        //   完成后再单独派发第二笔，两次按下间隔稳定落在系统 300ms 双击窗口内（Assists 方案）。
+        // 每次派发一笔手势：点击/长按为同一点按压 holdDurationMs，滑动为起点到终点。
         val type = TapPoint.normalizeType(point.actionType)
-        val isDouble = type == TapPoint.TYPE_DOUBLE
         val isSwipe = type == TapPoint.TYPE_SWIPE &&
             point.endX >= 0 && point.endY >= 0
-        val duration = when {
-            isDouble -> TapPoint.DOUBLE_TAP_DURATION_MS
-            isSwipe -> point.swipeDurationMs.coerceAtLeast(TapPoint.MIN_TIME_MS)
-            else -> point.holdDurationMs.coerceAtLeast(TapPoint.MIN_TIME_MS)
+        val duration = if (isSwipe) {
+            point.swipeDurationMs.coerceAtLeast(TapPoint.MIN_TIME_MS)
+        } else {
+            point.holdDurationMs.coerceAtLeast(TapPoint.MIN_TIME_MS)
         }
         val path = Path().apply {
             moveTo(point.x.toFloat(), point.y.toFloat())
@@ -114,8 +106,6 @@ class AutoClickService : AccessibilityService() {
             .addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
             .build()
 
-        // 双击第一拍：完成后延迟派发第二拍；第二拍及非双击正常推进点位。
-        doubleFirstStroke = isDouble && !secondStroke
         gestureInFlight = true
         val dispatched: Boolean = try {
             dispatchGesture(
@@ -136,19 +126,6 @@ class AutoClickService : AccessibilityService() {
 
                     if (pendingAction == AutoTapperConfig.PENDING_STOP) {
                         finishStop(showToast = false, message = null)
-                        return
-                    }
-
-                    // 双击第一拍完成：不推进点位，间隔 doubleGapMs 后单独派发第二拍。
-                    // 两次是独立的 dispatchGesture，下层才会识别为真正的双击。
-                    if (doubleFirstStroke) {
-                        doubleFirstStroke = false
-                        val gap = point.doubleGapMs.coerceAtLeast(TapPoint.MIN_TIME_MS)
-                        handler.postDelayed({
-                            if (generation != sessionGeneration || !isClicking || isPaused) return@postDelayed
-                            if (pendingAction != AutoTapperConfig.PENDING_NONE) return@postDelayed
-                            performClick(secondStroke = true)
-                        }, gap)
                         return
                     }
 
@@ -244,7 +221,6 @@ class AutoClickService : AccessibilityService() {
         roundsCompleted = 0
         pointIndex = 0
         pointRepeatProgress = 0
-        doubleFirstStroke = false
         sessionGeneration++
         pendingAction = AutoTapperConfig.PENDING_NONE
         isClicking = true
@@ -307,7 +283,6 @@ class AutoClickService : AccessibilityService() {
         sessionGeneration++
         clearPendingClicks()
         pointRepeatProgress = 0
-        doubleFirstStroke = false
         releaseGesture()
         PointWriteGuard.locked = false
         broadcastClickState()

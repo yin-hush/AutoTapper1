@@ -50,7 +50,6 @@ class PointListAdapter(
             when (TapPoint.normalizeType(point.actionType)) {
                 TapPoint.TYPE_HOLD -> R.string.overlay_type_hold
                 TapPoint.TYPE_SWIPE -> R.string.overlay_type_swipe
-                TapPoint.TYPE_DOUBLE -> R.string.overlay_type_double
                 else -> R.string.overlay_type_tap
             }
         )

@@ -30,7 +30,6 @@ object AutoTapperConfig {
     const val KEY_DEFAULT_POINT_REPEAT = "default_point_repeat"
     const val KEY_DEFAULT_HOLD_ACTION_MS = "default_hold_action_ms"
     const val KEY_DEFAULT_SWIPE_MS = "default_swipe_ms"
-    const val KEY_DEFAULT_DOUBLE_GAP_MS = "default_double_gap_ms"
 
     const val THEME_SYSTEM = "system"
     const val THEME_LIGHT = "light"
@@ -133,11 +132,6 @@ object AutoTapperConfig {
                 )
             } else {
                 getDefaultSwipeMs(context)
-            },
-            doubleGapMs = if (type == TapPoint.TYPE_DOUBLE) {
-                getDefaultDoubleGapMs(context)
-            } else {
-                TapPoint.DEFAULT_DOUBLE_GAP_MS
             }
         )
         val points = loadPoints(context) + point
@@ -199,7 +193,6 @@ object AutoTapperConfig {
             .putLong(KEY_DEFAULT_HOLD_DURATION_MS, TapPoint.DEFAULT_HOLD_DURATION_MS)
             .putLong(KEY_DEFAULT_HOLD_ACTION_MS, TapPoint.HOLD_DURATION_MS)
             .putLong(KEY_DEFAULT_SWIPE_MS, TapPoint.DEFAULT_SWIPE_DURATION_MS)
-            .putLong(KEY_DEFAULT_DOUBLE_GAP_MS, TapPoint.DEFAULT_DOUBLE_GAP_MS)
             .putInt(KEY_DEFAULT_POINT_REPEAT, 1)
             .putFloat(KEY_CONTROLLER_ALPHA, 0.9f)
             .apply()
@@ -275,13 +268,9 @@ object AutoTapperConfig {
         prefs(context).getLong(KEY_DEFAULT_SWIPE_MS, TapPoint.DEFAULT_SWIPE_DURATION_MS)
             .coerceIn(TapPoint.MIN_SWIPE_DURATION_MS, TapPoint.MAX_SWIPE_DURATION_MS)
 
-    fun getDefaultDoubleGapMs(context: Context): Long =
-        prefs(context).getLong(KEY_DEFAULT_DOUBLE_GAP_MS, TapPoint.DEFAULT_DOUBLE_GAP_MS)
-            .coerceIn(TapPoint.MIN_DOUBLE_GAP_MS, TapPoint.MAX_DOUBLE_GAP_MS)
-
     /**
      * 把默认参数套用到点位：只更新普通点击点位的按压时长，
-     * 长按、滑动、双击使用各自独立时长，不被通用按压值覆盖。
+     * 长按与滑动使用各自独立时长，不被通用按压值覆盖。
      */
     fun applyDefaultPointSettingsToAll(context: Context) {
         val hold = getDefaultHoldDuration(context)
@@ -292,7 +281,6 @@ object AutoTapperConfig {
                 when (TapPoint.normalizeType(point.actionType)) {
                     TapPoint.TYPE_HOLD -> point.copy(repeatCount = repeats)
                     TapPoint.TYPE_SWIPE -> point.copy(repeatCount = repeats)
-                    TapPoint.TYPE_DOUBLE -> point.copy(repeatCount = repeats)
                     else -> point.copy(holdDurationMs = hold, repeatCount = repeats)
                 }
             }
@@ -414,7 +402,6 @@ object AutoTapperConfig {
                     .put("endX", point.endX)
                     .put("endY", point.endY)
                     .put("swipeDurationMs", point.swipeDurationMs)
-                    .put("doubleGapMs", point.doubleGapMs)
             )
         }
     }
@@ -447,13 +434,6 @@ object AutoTapperConfig {
                         ).coerceIn(
                             TapPoint.MIN_SWIPE_DURATION_MS,
                             TapPoint.MAX_SWIPE_DURATION_MS
-                        ),
-                        doubleGapMs = obj.optLong(
-                            "doubleGapMs",
-                            TapPoint.DEFAULT_DOUBLE_GAP_MS
-                        ).coerceIn(
-                            TapPoint.MIN_DOUBLE_GAP_MS,
-                            TapPoint.MAX_DOUBLE_GAP_MS
                         )
                     )
                 )

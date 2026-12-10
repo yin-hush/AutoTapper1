@@ -1195,10 +1195,6 @@ class OverlayService : Service() {
             R.string.overlay_setting_swipe_ms,
             AutoTapperConfig.getDefaultSwipeMs(this).toString()
         )
-        val doubleGap = buildSettingField(
-            R.string.overlay_setting_double_gap,
-            AutoTapperConfig.getDefaultDoubleGapMs(this).toString()
-        )
         val pointRepeat = buildSettingField(
             R.string.overlay_setting_repeat,
             AutoTapperConfig.getDefaultPointRepeat(this).toString()
@@ -1237,7 +1233,7 @@ class OverlayService : Service() {
         panel.addView(buildSettingRow(rounds.first, pointRepeat.first))
         sectionTitle(R.string.overlay_section_actions)
         panel.addView(buildSettingRow(tapHold.first, holdAction.first))
-        panel.addView(buildSettingRow(swipeMs.first, doubleGap.first))
+        panel.addView(swipeMs.first)
         panel.addView(TextView(this).apply {
             text = getString(R.string.overlay_settings_apply_all)
             setTextColor(color(R.color.text_secondary))
@@ -1261,8 +1257,7 @@ class OverlayService : Service() {
                             tapHold.second,
                             pointRepeat.second,
                             holdAction.second,
-                            swipeMs.second,
-                            doubleGap.second
+                            swipeMs.second
                         )
                     }
                 }
@@ -1346,8 +1341,7 @@ class OverlayService : Service() {
         holdInput: EditText,
         pointRepeatInput: EditText,
         holdActionInput: EditText,
-        swipeInput: EditText,
-        doubleGapInput: EditText
+        swipeInput: EditText
     ) {
         val interval = intervalInput.text.toString().toLongOrNull()
         val random = randomInput.text.toString().toLongOrNull()
@@ -1356,8 +1350,7 @@ class OverlayService : Service() {
         val repeats = pointRepeatInput.text.toString().toIntOrNull()
         val holdAction = holdActionInput.text.toString().toLongOrNull()
         val swipeMs = swipeInput.text.toString().toLongOrNull()
-        val doubleGap = doubleGapInput.text.toString().toLongOrNull()
-        val valid = interval != null && interval >= 100L &&
+        val valid = interval != null && interval >= TapPoint.MIN_TIME_MS &&
             random != null && random >= 0L && rounds != null && rounds >= 0 &&
             hold != null && hold in AutoTapperConfig.MIN_HOLD_DURATION_MS..
             AutoTapperConfig.MAX_HOLD_DURATION_MS && repeats != null &&
@@ -1365,8 +1358,7 @@ class OverlayService : Service() {
             holdAction != null && holdAction in AutoTapperConfig.MIN_HOLD_DURATION_MS..
             AutoTapperConfig.MAX_HOLD_DURATION_MS &&
             swipeMs != null && swipeMs in TapPoint.MIN_SWIPE_DURATION_MS..
-            TapPoint.MAX_SWIPE_DURATION_MS && doubleGap != null &&
-            doubleGap in TapPoint.MIN_DOUBLE_GAP_MS..TapPoint.MAX_DOUBLE_GAP_MS
+            TapPoint.MAX_SWIPE_DURATION_MS
         if (!valid) {
             Toast.makeText(this, R.string.overlay_settings_invalid, Toast.LENGTH_LONG).show()
             return
@@ -1376,7 +1368,6 @@ class OverlayService : Service() {
         AutoTapperConfig.prefs(this).edit()
             .putLong(AutoTapperConfig.KEY_DEFAULT_HOLD_ACTION_MS, holdAction!!)
             .putLong(AutoTapperConfig.KEY_DEFAULT_SWIPE_MS, swipeMs!!)
-            .putLong(AutoTapperConfig.KEY_DEFAULT_DOUBLE_GAP_MS, doubleGap!!)
             .apply()
         AutoTapperConfig.applyDefaultPointSettingsToAll(this)
         broadcastPointsChanged()
@@ -1417,21 +1408,28 @@ class OverlayService : Service() {
     }
 
     private fun setControllerFocusable(focusable: Boolean) {
-        val view = controlHostView ?: return
-        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
-        params.flags = if (focusable) {
-            (params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-        } else {
-            (params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL.inv()
+        // 设置面板挂在 sideHost 独立窗口里；必须让它也能拿到焦点，否则里面
+        // 的 EditText 点不出键盘、无法编辑。控制条窗口同步切换，保持一致。
+        val views = listOfNotNull(controlHostView, sideHostView)
+        if (views.isEmpty()) return
+        views.forEach { view ->
+            val params = view.layoutParams as? WindowManager.LayoutParams ?: return@forEach
+            params.flags = if (focusable) {
+                (params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            } else {
+                (params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL.inv()
+            }
+            params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            runCatching { windowManager.updateViewLayout(view, params) }
+            if (!focusable) {
+                view.clearFocus()
+            }
         }
-        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-        runCatching { windowManager.updateViewLayout(view, params) }
         if (!focusable) {
             val inputMethodManager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-            inputMethodManager.hideSoftInputFromWindow(view.windowToken, 0)
-            view.clearFocus()
+            views.forEach { runCatching { inputMethodManager.hideSoftInputFromWindow(it.windowToken, 0) } }
         }
     }
 
@@ -2014,8 +2012,7 @@ class OverlayService : Service() {
         val options = arrayOf(
             TapPoint.TYPE_TAP to R.string.overlay_type_tap,
             TapPoint.TYPE_HOLD to R.string.overlay_type_hold,
-            TapPoint.TYPE_SWIPE to R.string.overlay_type_swipe,
-            TapPoint.TYPE_DOUBLE to R.string.overlay_type_double
+            TapPoint.TYPE_SWIPE to R.string.overlay_type_swipe
         )
         val labels = options.map { getString(it.second) }.toTypedArray()
         val checkedIndex = options.indexOfFirst { it.first == pickerActionType }
@@ -2050,7 +2047,6 @@ class OverlayService : Service() {
         when (TapPoint.normalizeType(type)) {
             TapPoint.TYPE_HOLD -> R.string.overlay_type_hold
             TapPoint.TYPE_SWIPE -> R.string.overlay_type_swipe
-            TapPoint.TYPE_DOUBLE -> R.string.overlay_type_double
             else -> R.string.overlay_type_tap
         }
     )
@@ -2082,8 +2078,7 @@ class OverlayService : Service() {
         listOf(
             TapPoint.TYPE_TAP to R.string.overlay_type_tap,
             TapPoint.TYPE_HOLD to R.string.overlay_type_hold,
-            TapPoint.TYPE_SWIPE to R.string.overlay_type_swipe,
-            TapPoint.TYPE_DOUBLE to R.string.overlay_type_double
+            TapPoint.TYPE_SWIPE to R.string.overlay_type_swipe
         ).forEach { (type, labelRes) ->
             val selected = type == pickerActionType
             panel.addView(TextView(this).apply {
@@ -2188,7 +2183,6 @@ class OverlayService : Service() {
         point.actionType == TapPoint.TYPE_SWIPE && isEnd -> R.drawable.ic_point_swipe_end
         point.actionType == TapPoint.TYPE_SWIPE -> R.drawable.ic_point_swipe_start
         point.actionType == TapPoint.TYPE_HOLD -> R.drawable.ic_point_hold
-        point.actionType == TapPoint.TYPE_DOUBLE -> R.drawable.ic_point_double
         else -> R.drawable.ic_point_tap
     }
 
@@ -2253,43 +2247,55 @@ class OverlayService : Service() {
         val delayInput = view.findViewById<EditText>(R.id.et_point_delay)
         val repeatInput = view.findViewById<EditText>(R.id.et_point_repeat)
         val holdInput = view.findViewById<EditText>(R.id.et_point_hold)
+        val holdActionInput = view.findViewById<EditText>(R.id.et_point_hold_action)
+        val tapSettings = view.findViewById<View>(R.id.group_tap_settings)
+        val holdSettings = view.findViewById<View>(R.id.group_hold_settings)
         val actionGroup = view.findViewById<RadioGroup>(R.id.rg_point_action)
         val swipeSettings = view.findViewById<View>(R.id.group_swipe_settings)
         val endXInput = view.findViewById<EditText>(R.id.et_point_end_x)
         val endYInput = view.findViewById<EditText>(R.id.et_point_end_y)
         val swipeDurationInput = view.findViewById<EditText>(R.id.et_point_swipe_duration)
-        val doubleGapInput = view.findViewById<EditText>(R.id.et_point_double_gap)
 
         delayInput.setText(point.delayMs.toString())
         repeatInput.setText(point.repeatCount.toString())
-        holdInput.setText(point.holdDurationMs.toString())
+        val pointType = TapPoint.normalizeType(point.actionType)
+        holdInput.setText(
+            if (pointType == TapPoint.TYPE_HOLD) {
+                AutoTapperConfig.getDefaultHoldActionMs(this).toString()
+            } else {
+                point.holdDurationMs.toString()
+            }
+        )
+        holdActionInput.setText(
+            if (pointType == TapPoint.TYPE_HOLD) {
+                point.holdDurationMs.toString()
+            } else {
+                AutoTapperConfig.getDefaultHoldActionMs(this).toString()
+            }
+        )
         actionGroup.check(
-            when (TapPoint.normalizeType(point.actionType)) {
+            when (pointType) {
                 TapPoint.TYPE_HOLD -> R.id.rb_point_hold
                 TapPoint.TYPE_SWIPE -> R.id.rb_point_swipe
-                TapPoint.TYPE_DOUBLE -> R.id.rb_point_double
                 else -> R.id.rb_point_tap
             }
         )
         endXInput.setText(if (point.endX >= 0) point.endX.toString() else "")
         endYInput.setText(if (point.endY >= 0) point.endY.toString() else "")
         swipeDurationInput.setText(point.swipeDurationMs.toString())
-        doubleGapInput.setText(point.doubleGapMs.toString())
         fun selectedType(): String = when (actionGroup.checkedRadioButtonId) {
             R.id.rb_point_hold -> TapPoint.TYPE_HOLD
             R.id.rb_point_swipe -> TapPoint.TYPE_SWIPE
-            R.id.rb_point_double -> TapPoint.TYPE_DOUBLE
             else -> TapPoint.TYPE_TAP
         }
-        fun syncSwipeFields() {
-            swipeSettings.visibility = if (selectedType() == TapPoint.TYPE_SWIPE) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
+        fun syncTypeFields() {
+            val type = selectedType()
+            tapSettings.visibility = if (type == TapPoint.TYPE_TAP) View.VISIBLE else View.GONE
+            holdSettings.visibility = if (type == TapPoint.TYPE_HOLD) View.VISIBLE else View.GONE
+            swipeSettings.visibility = if (type == TapPoint.TYPE_SWIPE) View.VISIBLE else View.GONE
         }
-        syncSwipeFields()
-        actionGroup.setOnCheckedChangeListener { _, _ -> syncSwipeFields() }
+        syncTypeFields()
+        actionGroup.setOnCheckedChangeListener { _, _ -> syncTypeFields() }
 
         val dialog = overlayDialogBuilder()
             .setTitle(getString(R.string.edit_point_title, index + 1, point.x, point.y))
@@ -2301,36 +2307,40 @@ class OverlayService : Service() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val delay = delayInput.text.toString().toLongOrNull()
                 val repeat = repeatInput.text.toString().toIntOrNull()
-                val hold = holdInput.text.toString().toLongOrNull()
                 val type = selectedType()
+                val tapHold = holdInput.text.toString().toLongOrNull()
+                val longHold = holdActionInput.text.toString().toLongOrNull()
                 val endX = endXInput.text.toString().toIntOrNull()
                 val endY = endYInput.text.toString().toIntOrNull()
                 val swipeDuration = swipeDurationInput.text.toString().toLongOrNull()
-                val doubleGap = doubleGapInput.text.toString().toLongOrNull()
                 val swipeValid = type != TapPoint.TYPE_SWIPE || (
                     endX != null && endX >= 0 && endY != null && endY >= 0 &&
                         swipeDuration != null &&
                         swipeDuration in TapPoint.MIN_SWIPE_DURATION_MS..TapPoint.MAX_SWIPE_DURATION_MS
                     )
-                val doubleValid = type != TapPoint.TYPE_DOUBLE ||
-                    (doubleGap != null &&
-                        doubleGap in TapPoint.MIN_DOUBLE_GAP_MS..TapPoint.MAX_DOUBLE_GAP_MS)
+                val holdValid = when (type) {
+                    TapPoint.TYPE_HOLD -> longHold != null &&
+                        longHold in AutoTapperConfig.MIN_HOLD_DURATION_MS..AutoTapperConfig.MAX_HOLD_DURATION_MS
+                    TapPoint.TYPE_TAP -> tapHold != null &&
+                        tapHold in AutoTapperConfig.MIN_HOLD_DURATION_MS..AutoTapperConfig.MAX_HOLD_DURATION_MS
+                    else -> true
+                }
                 val valid = delay != null && delay >= 0L &&
                     repeat != null && repeat in 1..AutoTapperConfig.MAX_POINT_REPEAT &&
-                    hold != null && hold in (
-                        AutoTapperConfig.MIN_HOLD_DURATION_MS..
-                            AutoTapperConfig.MAX_HOLD_DURATION_MS
-                        ) && swipeValid && doubleValid
+                    holdValid && swipeValid
                 if (!valid) {
                     val messageRes = if (!swipeValid) {
                         R.string.point_swipe_invalid
-                    } else if (!doubleValid) {
-                        R.string.point_double_invalid
                     } else {
                         R.string.point_settings_invalid
                     }
                     Toast.makeText(this, messageRes, Toast.LENGTH_LONG).show()
                     return@setOnClickListener
+                }
+                val savedHold = when (type) {
+                    TapPoint.TYPE_HOLD -> longHold!!
+                    TapPoint.TYPE_TAP -> tapHold!!
+                    else -> point.holdDurationMs
                 }
                 AutoTapperConfig.updatePointAt(
                     this,
@@ -2338,7 +2348,7 @@ class OverlayService : Service() {
                     point.copy(
                         delayMs = delay!!,
                         repeatCount = repeat!!,
-                        holdDurationMs = hold!!,
+                        holdDurationMs = savedHold,
                         actionType = type,
                         endX = if (type == TapPoint.TYPE_SWIPE) endX!! else -1,
                         endY = if (type == TapPoint.TYPE_SWIPE) endY!! else -1,
@@ -2346,11 +2356,6 @@ class OverlayService : Service() {
                             swipeDuration!!
                         } else {
                             TapPoint.DEFAULT_SWIPE_DURATION_MS
-                        },
-                        doubleGapMs = if (type == TapPoint.TYPE_DOUBLE) {
-                            doubleGap!!
-                        } else {
-                            TapPoint.DEFAULT_DOUBLE_GAP_MS
                         }
                     )
                 )
