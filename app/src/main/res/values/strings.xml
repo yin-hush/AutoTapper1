@@ -95,6 +95,7 @@
     <string name="config_summary_invalid">Enter valid settings. The base interval must be at least 100 ms, and the random delay and rounds cannot be empty.</string>
     <string name="config_summary_point_defaults">Point defaults: hold %1$d ms · taps %2$d</string>
     <string name="config_summary_double_gap">Double-tap gap: %1$d ms</string>
+    <string name="config_summary_action_defaults">Long press %1$d ms · swipe %2$d ms · double-tap gap %3$d ms</string>
     <string name="interval_adjusted_note">The base interval is below 100 ms and will be adjusted to 100 ms when tapping starts.</string>
 
     <string name="start_clicking">Start Tapping</string>

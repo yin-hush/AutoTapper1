@@ -31,9 +31,8 @@ data class TapPoint(
         const val MIN_SWIPE_DURATION_MS = 100L
         const val MAX_SWIPE_DURATION_MS = 2000L
 
-        /** 双击间隔默认 100ms，双击每次按压固定 40ms。 */
-        const val DEFAULT_DOUBLE_GAP_MS = 100L
-        const val DOUBLE_TAP_DURATION_MS = 40L
+        /** 双击间隔默认 150ms；每次按压用点位的 holdDurationMs（默认 40ms）。 */
+        const val DEFAULT_DOUBLE_GAP_MS = 150L
         const val MIN_DOUBLE_GAP_MS = 50L
         const val MAX_DOUBLE_GAP_MS = 500L
 

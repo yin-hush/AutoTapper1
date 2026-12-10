@@ -526,7 +526,8 @@ class OverlayService : Service() {
         dismissPickerOverlay()
         clearControllerRefs()
         settingsExpanded = false
-        hideMarkers()
+        // 收起不再销毁标记；点位显示只由小眼睛决定
+        refreshMarkers()
 
         val x = if (userAnchorX >= 0) {
             userAnchorX
@@ -781,6 +782,7 @@ class OverlayService : Service() {
                     if (!sessionActive()) {
                         awaitingPickType = true
                         showExpandedController()
+                        showTypePickerCapture()
                     }
                 }
                 TooltipCompat.setTooltipText(this, getString(R.string.overlay_add_button_desc))
@@ -845,6 +847,7 @@ class OverlayService : Service() {
                             // 先选动作类型，选完立即隐藏控制器进入取点
                             awaitingPickType = true
                             rebuildExpandedControllerOnTop()
+                            showTypePickerCapture()
                         }
                     }
                 }
@@ -1362,12 +1365,11 @@ class OverlayService : Service() {
         pendingSwipeStart = null
         awaitingPickType = false
         val view = ensurePickerLayer()
+        // 进入真正取点，恢复蒙层背景（选类型阶段是透明的）
+        view.findViewById<View>(R.id.capture_root)
+            .setBackgroundResource(R.color.picker_scrim)
         view.visibility = View.VISIBLE
-        val params = view.layoutParams as? WindowManager.LayoutParams
-        if (params != null) {
-            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            runCatching { windowManager.updateViewLayout(view, params) }
-        }
+        setPickerTouchable(true)
         // 选完类型就隐藏整个控制条，取点区域完全不被遮挡
         controlHostView?.visibility = View.GONE
         refreshMarkers()
@@ -1377,17 +1379,56 @@ class OverlayService : Service() {
         pickerView?.let { return it }
         val view = LayoutInflater.from(this).inflate(R.layout.overlay_layout, null)
         view.findViewById<View>(R.id.capture_root).setOnTouchListener { _, event ->
-            if (pickerActive && event.action == MotionEvent.ACTION_DOWN) {
-                addPickedPoint(event.rawX.toInt(), event.rawY.toInt())
-                true
-            } else {
-                true
+            if (event.action != MotionEvent.ACTION_DOWN) {
+                return@setOnTouchListener true
             }
+            when {
+                pickerActive -> addPickedPoint(event.rawX.toInt(), event.rawY.toInt())
+                awaitingPickType -> cancelTypeSelection()
+            }
+            true
         }
         view.visibility = View.GONE
         windowManager.addView(view, fullscreenLayoutParams(active = false))
         pickerView = view
         return view
+    }
+
+    /** 取点层触摸开关：选类型阶段用于接收"点外部取消"，取点阶段用于落点。 */
+    private fun setPickerTouchable(touchable: Boolean) {
+        val view = pickerView ?: return
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        params.flags = if (touchable) {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        } else {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    /** 选类型阶段：显示透明捕获层，点面板外任意处即取消，不改变屏幕外观。 */
+    private fun showTypePickerCapture() {
+        val view = ensurePickerLayer()
+        view.findViewById<View>(R.id.capture_root)
+            .setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        view.visibility = View.VISIBLE
+        setPickerTouchable(true)
+    }
+
+    private fun hideTypePickerCapture() {
+        pickerView?.visibility = View.GONE
+        setPickerTouchable(false)
+    }
+
+    /** 取消"选动作类型"：面板消失，回到正常控制器，不进入取点。 */
+    private fun cancelTypeSelection() {
+        if (!awaitingPickType) return
+        awaitingPickType = false
+        pickerActive = false
+        pendingSwipeStart = null
+        hideTypePickerCapture()
+        controlHostView?.visibility = View.VISIBLE
+        rebuildExpandedControllerOnTop()
     }
 
     private fun dismissPickerOverlay() {
@@ -1966,6 +2007,18 @@ class OverlayService : Service() {
                 }
             })
         }
+        panel.addView(TextView(this).apply {
+            text = getString(R.string.cancel_capture)
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTextColor(color(R.color.text_secondary))
+            setPadding(dp(6), dp(8), dp(6), dp(4))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+            setOnClickListener { cancelTypeSelection() }
+        })
         return panel
     }
 
@@ -2093,7 +2146,6 @@ class OverlayService : Service() {
         val endXInput = view.findViewById<EditText>(R.id.et_point_end_x)
         val endYInput = view.findViewById<EditText>(R.id.et_point_end_y)
         val swipeDurationInput = view.findViewById<EditText>(R.id.et_point_swipe_duration)
-        val doubleSettings = view.findViewById<View>(R.id.group_double_settings)
         val doubleGapInput = view.findViewById<EditText>(R.id.et_point_double_gap)
 
         delayInput.setText(point.delayMs.toString())
@@ -2119,11 +2171,6 @@ class OverlayService : Service() {
         }
         fun syncSwipeFields() {
             swipeSettings.visibility = if (selectedType() == TapPoint.TYPE_SWIPE) {
-                View.VISIBLE
-            } else {
-                View.GONE
-            }
-            doubleSettings.visibility = if (selectedType() == TapPoint.TYPE_DOUBLE) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -2232,10 +2279,13 @@ class OverlayService : Service() {
     }
 
     private fun arrowDragListener() = View.OnTouchListener { view, event ->
-        val target = view.tag as? DragTarget ?: return@OnTouchListener false
         if (sessionActive()) return@OnTouchListener false
-        val isEnd = target.isEnd
-        val index = target.index
+        // 用 view 引用判定起点/终点，不依赖 tag：tag 在标记窗口销毁重建时会残留，
+        // 一旦起点箭头被误判成终点，拖动就会把 x/y 写成 endX/endY，导致起点跑到终点且位置丢失。
+        val matched = pointMarkers.indexOfFirst { it.arrow === view || it.endArrow === view }
+        if (matched < 0) return@OnTouchListener false
+        val isEnd = pointMarkers[matched].endArrow === view
+        val index = matched
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val point = AutoTapperConfig.loadPoints(this).getOrNull(index)
@@ -2272,6 +2322,17 @@ class OverlayService : Service() {
                             lp.x = nx - dp(13)
                             lp.y = ny - dp(13)
                             runCatching { windowManager.updateViewLayout(view, lp) }
+                        }
+                        // 序号/滑动标签跟着图标一起移动，视为同一个可拖动对象
+                        val set = pointMarkers.getOrNull(matched)
+                        val badge = if (isEnd) set?.endBadge else set?.badge
+                        if (badge != null) {
+                            val bp = badge.layoutParams as? WindowManager.LayoutParams
+                            if (bp != null) {
+                                bp.x = nx + dp(8)
+                                bp.y = ny - dp(15)
+                                runCatching { windowManager.updateViewLayout(badge, bp) }
+                            }
                         }
                         refreshSwipeLines()
                     }
@@ -2373,7 +2434,9 @@ class OverlayService : Service() {
 
     private fun refreshMarkers() {
         val points = AutoTapperConfig.loadPoints(this)
-        if (!isControllerExpanded || points.isEmpty() || markersHidden) {
+        // 标记显隐只由小眼睛决定；收起/展开或脚本运行都不再清除标记，
+        // 否则标记窗口被销毁后重建会导致滑动起终点错位。
+        if (points.isEmpty() || markersHidden) {
             hideMarkers()
             return
         }
