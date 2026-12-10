@@ -35,8 +35,15 @@ data class TapPoint(
         const val MIN_SWIPE_DURATION_MS = MIN_TIME_MS
         const val MAX_SWIPE_DURATION_MS = MAX_TIME_MS
 
-        /** 双击间隔默认 150ms；每次按压用点位的 holdDurationMs（默认 40ms）。 */
-        const val DEFAULT_DOUBLE_GAP_MS = 150L
+        /**
+         * 双击参数严格照抄 Android 无障碍社区验证过的实现（DslAccessibilityGesture）：
+         * 每一笔按压必须很短（16ms），否则下层把它当成两次长按而非双击；
+         * 首笔延迟 16ms；每笔附带 5~10px 微移产生 MOVE 事件才被识别为双击。
+         */
+        const val DOUBLE_TAP_DURATION_MS = 16L
+        const val DOUBLE_TAP_START_MS = 16L
+        /** 两笔之间的间隔，默认 60ms（权威值），可调但下限 5ms。 */
+        const val DEFAULT_DOUBLE_GAP_MS = 60L
         const val MIN_DOUBLE_GAP_MS = MIN_TIME_MS
         const val MAX_DOUBLE_GAP_MS = MAX_TIME_MS
 

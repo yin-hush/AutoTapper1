@@ -104,7 +104,13 @@ class AutoClickService : AccessibilityService() {
             point.holdDurationMs.coerceAtLeast(TapPoint.MIN_TIME_MS)
         }
         if (type == TapPoint.TYPE_DOUBLE) {
+            // 严格照抄 DslAccessibilityGesture.double()：每笔短按压 16ms + 反向微移，
+            // 第二笔的 startTime = 起始(16) + 按压(16) + 间隔(gap)，两笔时间完全错开，
+            // 这样下层 GestureDetector 才会识别成一次双击而不是一次长按/多指。
             val slop = TapPoint.DOUBLE_TAP_SLOP_PX.toFloat()
+            val press = TapPoint.DOUBLE_TAP_DURATION_MS
+            val start = TapPoint.DOUBLE_TAP_START_MS
+            val gap = point.doubleGapMs.coerceAtLeast(TapPoint.MIN_TIME_MS)
             val first = Path().apply {
                 moveTo(point.x.toFloat(), point.y.toFloat())
                 lineTo(point.x - slop, point.y + slop)
@@ -113,10 +119,9 @@ class AutoClickService : AccessibilityService() {
                 moveTo(point.x.toFloat(), point.y.toFloat())
                 lineTo(point.x + slop, point.y - slop)
             }
-            val gap = point.doubleGapMs.coerceAtLeast(TapPoint.MIN_TIME_MS)
-            builder.addStroke(GestureDescription.StrokeDescription(first, 0L, duration))
+            builder.addStroke(GestureDescription.StrokeDescription(first, start, press))
             builder.addStroke(
-                GestureDescription.StrokeDescription(second, duration + gap, duration)
+                GestureDescription.StrokeDescription(second, start + press + gap, press)
             )
         } else {
             val path = Path().apply {

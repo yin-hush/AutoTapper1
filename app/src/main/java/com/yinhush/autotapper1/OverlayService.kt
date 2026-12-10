@@ -56,8 +56,11 @@ class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
 
     private var controlHostView: FrameLayout? = null
-    // 状态胶囊与取点类型面板的独立窗口：固定在屏幕顶部，不随悬浮条移动或改变其尺寸
+    // 设置面板的独立窗口：固定在屏幕顶部
     private var sideHostView: FrameLayout? = null
+    // 运行状态胶囊的独立窗口：固定在屏幕顶部居中，只由脚本状态控制显隐，
+    // 与设置面板/悬浮条彻底分离，停止脚本时立即隐藏。
+    private var statusHostView: FrameLayout? = null
     private var controllerView: View? = null
     private var controllerBarView: LinearLayout? = null
     private var collapsedPlayButtonView: ImageView? = null
@@ -371,6 +374,7 @@ class OverlayService : Service() {
         dismissPickerOverlay()
         hideMarkers()
         removeSideHost()
+        removeStatusHost()
         removeViewSafely(controlHostView)
         removeViewSafely(pickerView)
         removeViewSafely(swipeLayerView)
@@ -395,6 +399,7 @@ class OverlayService : Service() {
         val wasPicking = pickerActive
         hideMarkers()
         removeSideHost()
+        removeStatusHost()
         removeViewSafely(controlHostView)
         removeViewSafely(pickerView)
         removeViewSafely(swipeLayerView)
@@ -739,7 +744,8 @@ class OverlayService : Service() {
 
         val statusWrap = buildStatusWrap(collapsed)
         statusWrapView = statusWrap
-        sideColumn.addView(statusWrap)
+        // 胶囊放进独立固定窗口，不再跟随悬浮条窗口的尺寸变化而漂移
+        attachStatusWrap(statusWrap)
 
         val anchor: View
         if (collapsed) {
@@ -782,13 +788,7 @@ class OverlayService : Service() {
                     radiusDp = 20f,
                     shape = GradientDrawable.OVAL
                 )
-                setOnClickListener {
-                    if (!sessionActive()) {
-                        awaitingPickType = true
-                        showExpandedController()
-                        showTypePickerCapture()
-                    }
-                }
+                setOnClickListener { showPickerTypeDialog() }
                 TooltipCompat.setTooltipText(this, getString(R.string.overlay_add_button_desc))
                 elevation = 8f
             }
@@ -845,15 +845,7 @@ class OverlayService : Service() {
                     iconRes = R.drawable.ic_overlay_add,
                     contentDescriptionRes = R.string.overlay_add_button_desc
                 ).apply {
-                    setOnClickListener {
-                        if (!sessionActive()) {
-                            if (settingsExpanded) toggleSettingsPanel()
-                            // 先选动作类型，选完立即隐藏控制器进入取点
-                            awaitingPickType = true
-                            rebuildExpandedControllerOnTop()
-                            showTypePickerCapture()
-                        }
-                    }
+                    setOnClickListener { showPickerTypeDialog() }
                 }
                 addButtonView = addButton
 
@@ -1016,6 +1008,55 @@ class OverlayService : Service() {
     private fun removeSideHost() {
         removeViewSafely(sideHostView)
         sideHostView = null
+    }
+
+    /** 把状态胶囊放进独立的固定窗口；窗口位置固定在屏幕顶部居中，不随悬浮条移动。 */
+    private fun attachStatusWrap(wrap: View) {
+        val host = ensureStatusHost()
+        host.removeAllViews()
+        host.addView(wrap)
+    }
+
+    private fun ensureStatusHost(): FrameLayout {
+        statusHostView?.let { return it }
+        return FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayWindowType(),
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = 0
+                y = dp(8)
+            }
+            visibility = View.GONE
+            windowManager.addView(this, params)
+            statusHostView = this
+        }
+    }
+
+    /** 胶囊窗口整体隐藏/显示，并同步触摸开关（隐藏时不可触摸，显示时可点开详情）。 */
+    private fun setStatusHostVisible(visible: Boolean, touchable: Boolean) {
+        val host = statusHostView ?: return
+        host.visibility = if (visible) View.VISIBLE else View.GONE
+        val params = host.layoutParams as? WindowManager.LayoutParams ?: return
+        params.flags = if (touchable && visible) {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        } else {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        runCatching { windowManager.updateViewLayout(host, params) }
+    }
+
+    private fun removeStatusHost() {
+        removeViewSafely(statusHostView)
+        statusHostView = null
     }
 
     /**
@@ -1712,11 +1753,11 @@ class OverlayService : Service() {
 
     /** 运行状态胶囊：运行/暂停/取点时显示一行简短状态，点击可展开完整详情。 */
     private fun refreshStatusCapsule(sessionActive: Boolean) {
+        // 胶囊是独立固定窗口，只在运行/暂停/取点时显示，脚本一停立即隐藏。
+        // 它既不参与悬浮条尺寸计算，也不触发悬浮条重定位。
         val showCapsule = sessionActive || pickerActive
-        val wrap = statusWrapView
-        if (wrap != null) {
-            wrap.visibility = if (showCapsule) View.VISIBLE else View.GONE
-        }
+        statusWrapView?.visibility = View.VISIBLE
+        setStatusHostVisible(showCapsule, touchable = showCapsule && !pickerActive)
         if (showCapsule) {
             statusTextView?.text = buildStatusCapsuleText()
             statusDetailView?.text = buildControllerStatusText() + "\n" +
@@ -1731,14 +1772,7 @@ class OverlayService : Service() {
             }
         }
         updateStatusDot()
-
-        // 胶囊显隐会改变悬浮窗宽度，只做越界收敛，保持用户放下的位置不变。
-        if (wrap != null && showCapsule != statusCapsuleVisible) {
-            statusCapsuleVisible = showCapsule
-            wrap.post {
-                controlHostView?.let { keepWindowInPlace(it) }
-            }
-        }
+        statusCapsuleVisible = showCapsule
     }
 
     private fun buildStatusCapsuleText(): String {
@@ -1964,6 +1998,46 @@ class OverlayService : Service() {
             }
         )
         dialog.show()
+    }
+
+    /**
+     * 点「＋」后弹出的「新增点位动作」选择框。
+     * 用系统居中的 Dialog（而非挂在悬浮窗旁的面板），因此不会被全屏取点捕获层盖住、
+     * 也不会随悬浮条移动；选中即关闭并进入取点，点取消/外部则直接关闭。
+     */
+    private fun showPickerTypeDialog() {
+        if (sessionActive()) return
+        dismissPickerOverlay()
+        val options = arrayOf(
+            TapPoint.TYPE_TAP to R.string.overlay_type_tap,
+            TapPoint.TYPE_HOLD to R.string.overlay_type_hold,
+            TapPoint.TYPE_SWIPE to R.string.overlay_type_swipe,
+            TapPoint.TYPE_DOUBLE to R.string.overlay_type_double
+        )
+        val labels = options.map { getString(it.second) }.toTypedArray()
+        val checkedIndex = options.indexOfFirst { it.first == pickerActionType }
+            .coerceAtLeast(0)
+        val dialog = overlayDialogBuilder()
+            .setTitle(R.string.overlay_pick_type_title)
+            .setSingleChoiceItems(labels, checkedIndex) { dlg, which ->
+                pickerActionType = options[which].first
+                pendingSwipeStart = null
+                dlg.dismiss()
+                showPickerOverlay()
+                Toast.makeText(
+                    this,
+                    if (pickerActionType == TapPoint.TYPE_SWIPE) {
+                        R.string.overlay_pick_swipe_start_hint
+                    } else {
+                        R.string.overlay_pick_tap_hint
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        dialog.setCanceledOnTouchOutside(true)
+        showOverlayDialog(dialog, showKeyboard = false)
     }
 
     private fun sessionActive(): Boolean =
