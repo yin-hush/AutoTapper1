@@ -29,6 +29,7 @@ object AutoTapperConfig {
 
     const val KEY_UPDATE_IGNORED_VERSION = "update_ignored_version"
     const val KEY_OVERLAY_MORE_EXPANDED = "overlay_more_expanded"
+    const val KEY_MARKERS_HIDDEN = "markers_hidden"
 
     // Legacy single-point fields, retained only for one-time migration.
     const val KEY_TAP_X = "tap_x"
@@ -44,6 +45,7 @@ object AutoTapperConfig {
     const val ACTION_STOP_CONTROLLER = "com.yinhush.autotapper1.action.STOP_CONTROLLER"
     const val ACTION_CLICK_STATE_CHANGED = "com.yinhush.autotapper1.action.CLICK_STATE_CHANGED"
     const val ACTION_CONTROLLER_ALPHA_CHANGED = "com.yinhush.autotapper1.action.CONTROLLER_ALPHA_CHANGED"
+    const val ACTION_EDIT_POINT = "com.yinhush.autotapper1.action.EDIT_POINT"
 
     const val EXTRA_TAP_X = "extra_tap_x"
     const val EXTRA_TAP_Y = "extra_tap_y"
@@ -54,6 +56,7 @@ object AutoTapperConfig {
     const val EXTRA_ROUNDS_COMPLETED = "extra_rounds_completed"
     const val EXTRA_POINT_REPEAT_PROGRESS = "extra_point_repeat_progress"
     const val EXTRA_PENDING_ACTION = "extra_pending_action"
+    const val EXTRA_POINT_INDEX = "extra_point_index"
 
     const val PENDING_NONE = 0
     const val PENDING_PAUSE = 1
@@ -83,13 +86,35 @@ object AutoTapperConfig {
         prefs(context).edit().putString(KEY_TAP_POINTS, pointsToJson(points).toString()).apply()
     }
 
-    fun addPoint(context: Context, x: Int, y: Int): List<TapPoint> {
-        val points = loadPoints(context) + TapPoint(
+    fun addPoint(context: Context, x: Int, y: Int): List<TapPoint> =
+        addPoint(context, x, y, TapPoint.TYPE_TAP, -1, -1, TapPoint.DEFAULT_SWIPE_DURATION_MS)
+
+    /** 新增点位；动作类型在取点时选择，长按使用固定 600ms，滑动记录起终点和持续时间。 */
+    fun addPoint(
+        context: Context,
+        x: Int,
+        y: Int,
+        actionType: String,
+        endX: Int,
+        endY: Int,
+        swipeDurationMs: Long
+    ): List<TapPoint> {
+        val type = TapPoint.normalizeType(actionType)
+        val hold = if (type == TapPoint.TYPE_HOLD) TapPoint.HOLD_DURATION_MS else getDefaultHoldDuration(context)
+        val point = TapPoint(
             x = x,
             y = y,
             repeatCount = getDefaultPointRepeat(context),
-            holdDurationMs = getDefaultHoldDuration(context)
+            holdDurationMs = hold,
+            actionType = type,
+            endX = if (type == TapPoint.TYPE_SWIPE) endX else -1,
+            endY = if (type == TapPoint.TYPE_SWIPE) endY else -1,
+            swipeDurationMs = swipeDurationMs.coerceIn(
+                TapPoint.MIN_SWIPE_DURATION_MS,
+                TapPoint.MAX_SWIPE_DURATION_MS
+            )
         )
+        val points = loadPoints(context) + point
         savePoints(context, points)
         return points
     }
@@ -152,6 +177,14 @@ object AutoTapperConfig {
 
     fun saveOverlayMoreExpanded(context: Context, expanded: Boolean) {
         prefs(context).edit().putBoolean(KEY_OVERLAY_MORE_EXPANDED, expanded).apply()
+    }
+
+    /** 点位标记是否已通过眼睛按钮隐藏；只影响显示，不影响点位数据。 */
+    fun areMarkersHidden(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_MARKERS_HIDDEN, false)
+
+    fun saveMarkersHidden(context: Context, hidden: Boolean) {
+        prefs(context).edit().putBoolean(KEY_MARKERS_HIDDEN, hidden).apply()
     }
 
     fun getThemeMode(context: Context): String =
@@ -313,6 +346,10 @@ object AutoTapperConfig {
                     .put("delayMs", point.delayMs)
                     .put("repeatCount", point.repeatCount)
                     .put("holdDurationMs", point.holdDurationMs)
+                    .put("actionType", point.actionType)
+                    .put("endX", point.endX)
+                    .put("endY", point.endY)
+                    .put("swipeDurationMs", point.swipeDurationMs)
             )
         }
     }
@@ -335,7 +372,17 @@ object AutoTapperConfig {
                         holdDurationMs = obj.optLong(
                             "holdDurationMs",
                             TapPoint.DEFAULT_HOLD_DURATION_MS
-                        ).coerceIn(MIN_HOLD_DURATION_MS, MAX_HOLD_DURATION_MS)
+                        ).coerceIn(MIN_HOLD_DURATION_MS, MAX_HOLD_DURATION_MS),
+                        actionType = TapPoint.normalizeType(obj.optString("actionType", null)),
+                        endX = obj.optInt("endX", -1),
+                        endY = obj.optInt("endY", -1),
+                        swipeDurationMs = obj.optLong(
+                            "swipeDurationMs",
+                            TapPoint.DEFAULT_SWIPE_DURATION_MS
+                        ).coerceIn(
+                            TapPoint.MIN_SWIPE_DURATION_MS,
+                            TapPoint.MAX_SWIPE_DURATION_MS
+                        )
                     )
                 )
             }

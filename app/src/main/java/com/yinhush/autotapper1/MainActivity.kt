@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -173,6 +174,22 @@ class MainActivity : AppCompatActivity() {
 
         loadSavedConfig()
         updateStatus()
+        handleEditIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleEditIntent(intent)
+    }
+
+    /** 悬浮窗点开点位信息卡后跳回本页直接进入点位编辑。 */
+    private fun handleEditIntent(intent: Intent?) {
+        val index = intent?.getIntExtra(AutoTapperConfig.EXTRA_POINT_INDEX, -1) ?: -1
+        if (index >= 0) {
+            intent?.removeExtra(AutoTapperConfig.EXTRA_POINT_INDEX)
+            window.decorView.post { showPointEditor(index) }
+        }
     }
 
     override fun onStart() {
@@ -373,9 +390,38 @@ class MainActivity : AppCompatActivity() {
         val delayInput = view.findViewById<EditText>(R.id.et_point_delay)
         val repeatInput = view.findViewById<EditText>(R.id.et_point_repeat)
         val holdInput = view.findViewById<EditText>(R.id.et_point_hold)
+        val actionGroup = view.findViewById<RadioGroup>(R.id.rg_point_action)
+        val swipeSettings = view.findViewById<View>(R.id.group_swipe_settings)
+        val endXInput = view.findViewById<EditText>(R.id.et_point_end_x)
+        val endYInput = view.findViewById<EditText>(R.id.et_point_end_y)
+        val swipeDurationInput = view.findViewById<EditText>(R.id.et_point_swipe_duration)
         delayInput.setText(point.delayMs.toString())
         repeatInput.setText(point.repeatCount.toString())
         holdInput.setText(point.holdDurationMs.toString())
+        actionGroup.check(
+            when (TapPoint.normalizeType(point.actionType)) {
+                TapPoint.TYPE_HOLD -> R.id.rb_point_hold
+                TapPoint.TYPE_SWIPE -> R.id.rb_point_swipe
+                else -> R.id.rb_point_tap
+            }
+        )
+        endXInput.setText(if (point.endX >= 0) point.endX.toString() else "")
+        endYInput.setText(if (point.endY >= 0) point.endY.toString() else "")
+        swipeDurationInput.setText(point.swipeDurationMs.toString())
+        fun selectedType(): String = when (actionGroup.checkedRadioButtonId) {
+            R.id.rb_point_hold -> TapPoint.TYPE_HOLD
+            R.id.rb_point_swipe -> TapPoint.TYPE_SWIPE
+            else -> TapPoint.TYPE_TAP
+        }
+        fun syncSwipeFields() {
+            swipeSettings.visibility = if (selectedType() == TapPoint.TYPE_SWIPE) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+        }
+        syncSwipeFields()
+        actionGroup.setOnCheckedChangeListener { _, _ -> syncSwipeFields() }
 
         val dialog = AlertDialog.Builder(this)
             .setTitle(getString(R.string.edit_point_title, index + 1, point.x, point.y))
@@ -388,14 +434,28 @@ class MainActivity : AppCompatActivity() {
                 val delay = delayInput.text.toString().toLongOrNull()
                 val repeat = repeatInput.text.toString().toIntOrNull()
                 val hold = holdInput.text.toString().toLongOrNull()
+                val type = selectedType()
+                val endX = endXInput.text.toString().toIntOrNull()
+                val endY = endYInput.text.toString().toIntOrNull()
+                val swipeDuration = swipeDurationInput.text.toString().toLongOrNull()
+                val swipeValid = type != TapPoint.TYPE_SWIPE || (
+                    endX != null && endX >= 0 && endY != null && endY >= 0 &&
+                        swipeDuration != null &&
+                        swipeDuration in TapPoint.MIN_SWIPE_DURATION_MS..TapPoint.MAX_SWIPE_DURATION_MS
+                    )
                 val valid = delay != null && delay >= 0L &&
                     repeat != null && repeat in 1..AutoTapperConfig.MAX_POINT_REPEAT &&
                     hold != null && hold in (
                         AutoTapperConfig.MIN_HOLD_DURATION_MS..
                             AutoTapperConfig.MAX_HOLD_DURATION_MS
-                        )
+                        ) && swipeValid
                 if (!valid) {
-                    Toast.makeText(this, R.string.point_settings_invalid, Toast.LENGTH_LONG).show()
+                    val messageRes = if (!swipeValid) {
+                        R.string.point_swipe_invalid
+                    } else {
+                        R.string.point_settings_invalid
+                    }
+                    Toast.makeText(this, messageRes, Toast.LENGTH_LONG).show()
                     return@setOnClickListener
                 }
                 AutoTapperConfig.updatePointAt(
@@ -404,7 +464,15 @@ class MainActivity : AppCompatActivity() {
                     point.copy(
                         delayMs = delay!!,
                         repeatCount = repeat!!,
-                        holdDurationMs = hold!!
+                        holdDurationMs = hold!!,
+                        actionType = type,
+                        endX = if (type == TapPoint.TYPE_SWIPE) endX!! else -1,
+                        endY = if (type == TapPoint.TYPE_SWIPE) endY!! else -1,
+                        swipeDurationMs = if (type == TapPoint.TYPE_SWIPE) {
+                            swipeDuration!!
+                        } else {
+                            TapPoint.DEFAULT_SWIPE_DURATION_MS
+                        }
                     )
                 )
                 loadAndShowPoints()

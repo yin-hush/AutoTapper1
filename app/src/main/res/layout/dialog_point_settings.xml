@@ -8,10 +8,43 @@
     android:paddingTop="8dp"
     android:paddingEnd="24dp">
 
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="@string/point_action_type_label"
+        android:textAppearance="@style/Text.AutoTapper.Label" />
+
+    <RadioGroup
+        android:id="@+id/rg_point_action"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:orientation="horizontal">
+
+        <RadioButton
+            android:id="@+id/rb_point_tap"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/overlay_type_tap" />
+
+        <RadioButton
+            android:id="@+id/rb_point_hold"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/overlay_type_hold" />
+
+        <RadioButton
+            android:id="@+id/rb_point_swipe"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/overlay_type_swipe" />
+    </RadioGroup>
+
     <com.google.android.material.textfield.TextInputLayout
         style="@style/Input.AutoTapper.Outlined"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
         android:hint="@string/point_delay_label"
         app:helperText="@string/point_delay_help">
 
@@ -57,5 +90,62 @@
             android:maxLines="1"
             android:textColor="@color/text_primary" />
     </com.google.android.material.textfield.TextInputLayout>
+
+    <LinearLayout
+        android:id="@+id/group_swipe_settings"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Input.AutoTapper.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/point_swipe_end_label"
+            app:helperText="@string/point_swipe_hint">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/et_point_end_x"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:inputType="number"
+                    android:maxLines="1"
+                    android:textColor="@color/text_primary" />
+
+                <com.google.android.material.textfield.TextInputEditText
+                    android:id="@+id/et_point_end_y"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:inputType="number"
+                    android:maxLines="1"
+                    android:textColor="@color/text_primary" />
+            </LinearLayout>
+        </com.google.android.material.textfield.TextInputLayout>
+
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Input.AutoTapper.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:hint="@string/point_swipe_duration_label">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/et_point_swipe_duration"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="number"
+                android:maxLines="1"
+                android:textColor="@color/text_primary" />
+        </com.google.android.material.textfield.TextInputLayout>
+    </LinearLayout>
 
 </LinearLayout>

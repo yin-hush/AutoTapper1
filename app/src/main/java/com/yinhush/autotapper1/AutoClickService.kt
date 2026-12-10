@@ -84,14 +84,23 @@ class AutoClickService : AccessibilityService() {
         broadcastClickState()
         val generation = sessionGeneration
 
-        val gesture: GestureDescription = GestureDescription.Builder()
-            .addStroke(
-                GestureDescription.StrokeDescription(
-                    Path().apply { moveTo(point.x.toFloat(), point.y.toFloat()) },
-                    0,
-                    point.holdDurationMs
-                )
+        // 点击 / 长按：同一点按下并保持 holdDurationMs；滑动：起点到终点的路径 + 持续时间。
+        val isSwipe = point.actionType == TapPoint.TYPE_SWIPE &&
+            point.endX >= 0 && point.endY >= 0
+        val path = Path().apply {
+            moveTo(point.x.toFloat(), point.y.toFloat())
+            if (isSwipe) lineTo(point.endX.toFloat(), point.endY.toFloat())
+        }
+        val duration = if (isSwipe) {
+            point.swipeDurationMs.coerceIn(
+                TapPoint.MIN_SWIPE_DURATION_MS,
+                TapPoint.MAX_SWIPE_DURATION_MS
             )
+        } else {
+            point.holdDurationMs.coerceAtLeast(TapPoint.DEFAULT_HOLD_DURATION_MS)
+        }
+        val gesture: GestureDescription = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
             .build()
 
         gestureInFlight = true

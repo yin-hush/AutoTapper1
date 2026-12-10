@@ -14,6 +14,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.DashPathEffect
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -74,8 +77,22 @@ class OverlayService : Service() {
     private var barMoreExpanded = false
     private var pickerView: View? = null
     private var pickerActive = false
-    private val pointMarkers: MutableList<View> = mutableListOf()
+    private val pointMarkers: MutableList<PointMarkerViews> = mutableListOf()
     private val markerAnimators: MutableMap<View, ObjectAnimator> = mutableMapOf()
+    private val markerDragStart: MutableMap<View, IntArray> = mutableMapOf()
+    private var swipeLayerView: SwipeLinesView? = null
+    private var markersHidden = false
+    private var expandedPointIndex = -1
+    private var pickerActionType = TapPoint.TYPE_TAP
+    private var pendingSwipeStart: Pair<Int, Int>? = null
+
+    private data class PointMarkerViews(
+        val arrow: ImageView,
+        val badge: TextView,
+        val detail: TextView,
+        val endArrow: ImageView?,
+        val endBadge: TextView?
+    )
 
     private var isControllerExpanded = false
     private var isClicking = false
@@ -276,6 +293,7 @@ class OverlayService : Service() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         controllerAlpha = AutoTapperConfig.getControllerAlpha(this)
         barMoreExpanded = AutoTapperConfig.getOverlayMoreExpanded(this)
+        markersHidden = AutoTapperConfig.areMarkersHidden(this)
         registerServiceReceiver()
         startAsForegroundService()
     }
@@ -337,6 +355,8 @@ class OverlayService : Service() {
         hideMarkers()
         removeViewSafely(controlHostView)
         removeViewSafely(pickerView)
+        removeViewSafely(swipeLayerView)
+        swipeLayerView = null
         pointMarkers.clear()
         markerAnimators.clear()
         controlHostView = null
@@ -358,6 +378,8 @@ class OverlayService : Service() {
         hideMarkers()
         removeViewSafely(controlHostView)
         removeViewSafely(pickerView)
+        removeViewSafely(swipeLayerView)
+        swipeLayerView = null
         controlHostView = null
         pickerView = null
         pickerActive = false
@@ -590,11 +612,19 @@ class OverlayService : Service() {
         val windowView = resolveWindowView(view)
         if (windowView.width <= 0 || windowView.height <= 0) return
         val params = windowView.layoutParams as WindowManager.LayoutParams
-        dockOnRight = params.x + windowView.width / 2 >= screenWidth / 2
-        val targetX = if (dockOnRight) {
-            (screenWidth - windowView.width - dp(8)).coerceAtLeast(0)
-        } else {
-            dp(8)
+        // 自由悬浮：只有靠近边缘才磁吸，中间位置保持原样。
+        val zone = dp(24)
+        val nearLeft = params.x <= zone
+        val nearRight = params.x + windowView.width >= screenWidth - zone
+        dockOnRight = when {
+            nearRight -> true
+            nearLeft -> false
+            else -> params.x + windowView.width / 2 >= screenWidth / 2
+        }
+        val targetX = when {
+            nearRight -> (screenWidth - windowView.width - dp(8)).coerceAtLeast(0)
+            nearLeft -> dp(8)
+            else -> params.x.coerceIn(0, maxOf(0, screenWidth - windowView.width))
         }
         val targetY = params.y.coerceIn(
             dp(8),
@@ -602,6 +632,7 @@ class OverlayService : Service() {
         )
         collapsedAnchorY = targetY
         snapAnimator?.cancel()
+        if (targetX == params.x && targetY == params.y) return
         if (!animate) {
             floatX = targetX
             floatY = targetY
@@ -721,6 +752,7 @@ class OverlayService : Service() {
                 bar.addView(doneButton)
                 bar.addView(cancelButton)
                 bar.addView(collapseButton)
+                sideColumn.addView(buildPickerTypePanel())
             } else {
                 val addButton = buildActionButton(
                     iconRes = R.drawable.ic_overlay_add,
@@ -805,6 +837,22 @@ class OverlayService : Service() {
                 }
                 saveProfileButtonView = saveProfileButton
 
+                val hideMarkersButton = buildActionButton(
+                    iconRes = if (markersHidden) {
+                        R.drawable.ic_overlay_show_markers
+                    } else {
+                        R.drawable.ic_overlay_hide_markers
+                    },
+                    contentDescriptionRes = if (markersHidden) {
+                        R.string.overlay_show_markers_desc
+                    } else {
+                        R.string.overlay_hide_markers_desc
+                    }
+                ).apply {
+                    if (markersHidden) setColorFilter(color(R.color.text_secondary))
+                    setOnClickListener { toggleMarkersHidden() }
+                }
+
                 val closeButton = buildActionButton(
                     iconRes = R.drawable.ic_overlay_close,
                     contentDescriptionRes = R.string.overlay_close_button_desc
@@ -823,6 +871,7 @@ class OverlayService : Service() {
                     bar.addView(settingsButton)
                     bar.addView(profilesButton)
                     bar.addView(saveProfileButton)
+                    bar.addView(hideMarkersButton)
                 }
                 bar.addView(barDivider())
                 bar.addView(collapseButton)
@@ -1184,6 +1233,7 @@ class OverlayService : Service() {
         sessionStartCount = AutoTapperConfig.loadPoints(this).size
         settingsExpanded = false
         pickerActive = true
+        pendingSwipeStart = null
         val view = ensurePickerLayer()
         view.visibility = View.VISIBLE
         val params = view.layoutParams as? WindowManager.LayoutParams
@@ -1222,19 +1272,54 @@ class OverlayService : Service() {
     }
 
     private fun addPickedPoint(x: Int, y: Int) {
-        AutoTapperConfig.addPoint(this, x, y)
+        if (sessionActive()) return
+        if (pickerActionType == TapPoint.TYPE_SWIPE) {
+            val start = pendingSwipeStart
+            if (start == null) {
+                pendingSwipeStart = x to y
+                Toast.makeText(
+                    this,
+                    R.string.overlay_pick_swipe_end_hint,
+                    Toast.LENGTH_SHORT
+                ).show()
+                refreshControllerState()
+                return
+            }
+            AutoTapperConfig.addPoint(
+                this,
+                start.first,
+                start.second,
+                TapPoint.TYPE_SWIPE,
+                x,
+                y,
+                TapPoint.DEFAULT_SWIPE_DURATION_MS
+            )
+            pendingSwipeStart = null
+        } else {
+            AutoTapperConfig.addPoint(
+                this,
+                x,
+                y,
+                pickerActionType,
+                -1,
+                -1,
+                TapPoint.DEFAULT_SWIPE_DURATION_MS
+            )
+        }
         broadcastPointsChanged(x, y)
         refreshControllerState()
         refreshMarkers()
     }
 
     private fun finishPicking() {
+        pendingSwipeStart = null
         dismissPickerOverlay()
         rebuildExpandedControllerOnTop()
         refreshMarkers()
     }
 
     private fun cancelPicking() {
+        pendingSwipeStart = null
         rollbackPickedPoints()
         dismissPickerOverlay()
         rebuildExpandedControllerOnTop()
@@ -1446,9 +1531,13 @@ class OverlayService : Service() {
 
     private fun buildStatusCapsuleText(): String {
         if (pickerActive) {
+            if (pendingSwipeStart != null) {
+                return getString(R.string.overlay_pick_swipe_end_hint)
+            }
             return getString(
-                R.string.picker_counter_template,
-                AutoTapperConfig.loadPoints(this).size
+                R.string.overlay_pick_counter_with_type,
+                AutoTapperConfig.loadPoints(this).size,
+                actionTypeLabel(pickerActionType)
             )
         }
         val total = AutoTapperConfig.loadPoints(this).size
@@ -1698,6 +1787,259 @@ class OverlayService : Service() {
         dialog.show()
     }
 
+    private fun sessionActive(): Boolean =
+        isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE
+
+    private fun actionTypeLabel(type: String): String = getString(
+        when (TapPoint.normalizeType(type)) {
+            TapPoint.TYPE_HOLD -> R.string.overlay_type_hold
+            TapPoint.TYPE_SWIPE -> R.string.overlay_type_swipe
+            else -> R.string.overlay_type_tap
+        }
+    )
+
+    /** 取点模式下显示在竖直条旁的「本次新增点位动作类型」选择器。 */
+    private fun buildPickerTypePanel(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(
+                color(R.color.surface_container_high),
+                color(R.color.outline),
+                12f
+            )
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                dp(112),
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(6)
+                marginStart = if (dockOnRight) 0 else dp(6)
+                marginEnd = if (dockOnRight) dp(6) else 0
+            }
+        }
+        panel.addView(TextView(this).apply {
+            text = getString(R.string.overlay_pick_type_title)
+            textSize = 12f
+            setTextColor(color(R.color.text_secondary))
+        })
+        listOf(
+            TapPoint.TYPE_TAP to R.string.overlay_type_tap,
+            TapPoint.TYPE_HOLD to R.string.overlay_type_hold,
+            TapPoint.TYPE_SWIPE to R.string.overlay_type_swipe
+        ).forEach { (type, labelRes) ->
+            val selected = type == pickerActionType
+            panel.addView(TextView(this).apply {
+                text = getString(labelRes)
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(color(if (selected) R.color.on_primary else R.color.text_primary))
+                background = roundedDrawable(
+                    color(if (selected) R.color.primary else R.color.surface_container),
+                    color(R.color.outline),
+                    8f
+                )
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+                setOnClickListener {
+                    if (sessionActive()) return@setOnClickListener
+                    pickerActionType = type
+                    pendingSwipeStart = null
+                    rebuildExpandedControllerOnTop()
+                    refreshControllerState()
+                }
+            })
+        }
+        return panel
+    }
+
+    private fun toggleMarkersHidden() {
+        markersHidden = !markersHidden
+        AutoTapperConfig.saveMarkersHidden(this, markersHidden)
+        Toast.makeText(
+            this,
+            if (markersHidden) R.string.overlay_markers_hidden_toast
+            else R.string.overlay_markers_shown_toast,
+            Toast.LENGTH_SHORT
+        ).show()
+        expandedPointIndex = -1
+        rebuildExpandedControllerOnTop()
+        refreshMarkers()
+    }
+
+    /** 所有滑动轨迹画在一层不接收触摸的全屏视图上。 */
+    private inner class SwipeLinesView(context: Context) : View(context) {
+        var lines: List<Pair<Pair<Int, Int>, Pair<Int, Int>>> = emptyList()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = color(R.color.accent)
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2).toFloat()
+            pathEffect = DashPathEffect(floatArrayOf(dp(6).toFloat(), dp(5).toFloat()), 0f)
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            lines.forEach { (start, end) ->
+                canvas.drawLine(
+                    start.first.toFloat(),
+                    start.second.toFloat(),
+                    end.first.toFloat(),
+                    end.second.toFloat(),
+                    paint
+                )
+            }
+        }
+    }
+
+    private fun ensureSwipeLayer(): SwipeLinesView {
+        swipeLayerView?.let { return it }
+        val view = SwipeLinesView(this)
+        windowManager.addView(view, fullscreenLayoutParams(active = false))
+        swipeLayerView = view
+        return view
+    }
+
+    private fun markerIcon(point: TapPoint, isEnd: Boolean = false): Int = when {
+        point.actionType == TapPoint.TYPE_SWIPE && isEnd -> R.drawable.ic_point_swipe_end
+        point.actionType == TapPoint.TYPE_SWIPE -> R.drawable.ic_point_swipe_start
+        point.actionType == TapPoint.TYPE_HOLD -> R.drawable.ic_point_hold
+        else -> R.drawable.ic_point_tap
+    }
+
+    private fun markerParams(
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+        touchable: Boolean
+    ): WindowManager.LayoutParams {
+        val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
+        return WindowManager.LayoutParams(
+            width,
+            height,
+            overlayWindowType(),
+            flags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x
+            this.y = y
+        }
+    }
+
+    private fun newMarkerArrow(): ImageView = ImageView(this).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+    }
+
+    private fun newMarkerBadge(): TextView = TextView(this).apply {
+        textSize = 11f
+        gravity = Gravity.CENTER
+        setTextColor(color(R.color.text_primary))
+        background = roundedDrawable(color(R.color.card_bg), color(R.color.outline), 8f)
+        setPadding(dp(3), dp(1), dp(3), dp(1))
+    }
+
+    private fun newMarkerDetail(): TextView = TextView(this).apply {
+        textSize = 11f
+        setTextColor(color(R.color.text_primary))
+        visibility = View.GONE
+        background = roundedDrawable(
+            color(R.color.surface_container_high),
+            color(R.color.outline),
+            8f
+        )
+        setPadding(dp(7), dp(6), dp(7), dp(6))
+        setOnClickListener { view ->
+            val index = view.tag as? Int ?: -1
+            if (index >= 0 && !sessionActive()) openPointEditor(index)
+        }
+    }
+
+    private fun openPointEditor(index: Int) {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(AutoTapperConfig.EXTRA_POINT_INDEX, index)
+        }
+        startActivity(intent)
+    }
+
+    private fun buildPointInfo(point: TapPoint, index: Int): String {
+        if (point.actionType == TapPoint.TYPE_SWIPE && point.endX >= 0 && point.endY >= 0) {
+            return getString(
+                R.string.overlay_point_info_swipe_template,
+                index + 1,
+                point.x,
+                point.y,
+                point.endX,
+                point.endY,
+                point.swipeDurationMs
+            )
+        }
+        return getString(
+            R.string.overlay_point_info_template,
+            index + 1,
+            actionTypeLabel(point.actionType),
+            point.x,
+            point.y
+        )
+    }
+
+    private fun arrowDragListener() = View.OnTouchListener { view, event ->
+        val rawTag = view.tag as? Int ?: -1
+        if (rawTag == -1 || sessionActive()) return@OnTouchListener false
+        val isEnd = rawTag < 0
+        val index = if (isEnd) -rawTag - 1 else rawTag
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val point = AutoTapperConfig.loadPoints(this).getOrNull(index) ?: return@OnTouchListener true
+                markerDragStart[view] = intArrayOf(
+                    event.rawX.toInt(), event.rawY.toInt(), point.x, point.y
+                )
+                expandedPointIndex = -1
+                true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                val start = markerDragStart[view] ?: return@OnTouchListener true
+                val dx = event.rawX.toInt() - start[0]
+                val dy = event.rawY.toInt() - start[1]
+                if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                    val point = AutoTapperConfig.loadPoints(this).getOrNull(index)
+                        ?: return@OnTouchListener true
+                    val updated = if (isEnd) {
+                        point.copy(
+                            endX = (start[2] + dx).coerceIn(0, screenWidth),
+                            endY = (start[3] + dy).coerceIn(0, screenHeight)
+                        )
+                    } else {
+                        point.copy(
+                            x = (start[2] + dx).coerceIn(0, screenWidth),
+                            y = (start[3] + dy).coerceIn(0, screenHeight)
+                        )
+                    }
+                    if (updated != point) {
+                        AutoTapperConfig.updatePointAt(this, index, updated)
+                        broadcastPointsChanged()
+                        refreshMarkers()
+                    }
+                }
+                true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                markerDragStart.remove(view)
+                refreshMarkers()
+                true
+            }
+
+            else -> true
+        }
+    }
+
     private fun buildControllerStatusText(): String {
         val prefs = AutoTapperConfig.prefs(this)
         val globalIntervalMs = prefs.getLong(
@@ -1742,7 +2084,13 @@ class OverlayService : Service() {
             return getString(R.string.overlay_point_missing)
         }
         val maxShown = 2
-        val head = points.take(maxShown).joinToString("  ") { "(${it.x},${it.y})" }
+        val head = points.take(maxShown).joinToString("  ") {
+            getString(
+                R.string.overlay_point_summary_template,
+                actionTypeLabel(it.actionType),
+                "(${it.x},${it.y})"
+            )
+        }
         val coordinates = if (points.size > maxShown) {
             "$head  ${getString(R.string.overlay_points_more, points.size - maxShown)}"
         } else {
@@ -1765,52 +2113,138 @@ class OverlayService : Service() {
 
     private fun refreshMarkers() {
         val points = AutoTapperConfig.loadPoints(this)
-        if (!isControllerExpanded || points.isEmpty()) {
+        if (!isControllerExpanded || points.isEmpty() || markersHidden) {
             hideMarkers()
             return
         }
+        if (expandedPointIndex !in points.indices) expandedPointIndex = -1
+        val editable = !sessionActive()
+
+        val layer = ensureSwipeLayer()
+        layer.visibility = View.VISIBLE
+        layer.lines = points.filter {
+            it.actionType == TapPoint.TYPE_SWIPE && it.endX >= 0 && it.endY >= 0
+        }.map { (it.x to it.y) to (it.endX to it.endY) }
+        layer.invalidate()
 
         while (pointMarkers.size < points.size) {
-            val marker = View(this).apply {
-                background = roundedDrawable(
-                    fillColor = applyAlpha(color(R.color.accent), 0x66),
-                    strokeColor = applyAlpha(color(R.color.accent), 0xCC),
-                    radiusDp = 20f,
-                    shape = GradientDrawable.OVAL
-                )
-            }
-            windowManager.addView(marker, markerLayoutParams(0, 0))
-            pointMarkers.add(marker)
+            val arrow = newMarkerArrow()
+            val badge = newMarkerBadge()
+            val detail = newMarkerDetail()
+            val endArrow = newMarkerArrow()
+            val endBadge = newMarkerBadge()
+            arrow.setOnTouchListener(arrowDragListener())
+            endArrow.setOnTouchListener(arrowDragListener())
+            windowManager.addView(arrow, markerParams(0, 0, dp(26), dp(26), true))
+            windowManager.addView(badge, markerParams(0, 0, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, true))
+            windowManager.addView(detail, markerParams(0, 0, dp(160), WindowManager.LayoutParams.WRAP_CONTENT, true))
+            windowManager.addView(endArrow, markerParams(0, 0, dp(26), dp(26), true))
+            windowManager.addView(endBadge, markerParams(0, 0, WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, true))
+            pointMarkers.add(PointMarkerViews(arrow, badge, detail, endArrow, endBadge))
         }
         while (pointMarkers.size > points.size) {
             val removed = pointMarkers.removeAt(pointMarkers.size - 1)
-            stopMarkerPulse(removed)
-            removeViewSafely(removed)
+            listOf(removed.arrow, removed.badge, removed.detail, removed.endArrow, removed.endBadge)
+                .forEach { view ->
+                    if (view != null) {
+                        stopMarkerPulse(view)
+                        markerDragStart.remove(view)
+                        removeViewSafely(view)
+                    }
+                }
         }
 
         points.forEachIndexed { index, point ->
-            val marker = pointMarkers[index]
-            windowManager.updateViewLayout(marker, markerLayoutParams(point.x, point.y))
-            if ((isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) &&
-                index == currentPointIndex
-            ) {
-                marker.alpha = 1f
-                if (isClicking) startMarkerPulse(marker) else stopMarkerPulse(marker)
+            val set = pointMarkers[index]
+            val isSwipe = point.actionType == TapPoint.TYPE_SWIPE &&
+                point.endX >= 0 && point.endY >= 0
+
+            set.arrow.tag = index
+            set.arrow.setImageResource(markerIcon(point))
+            set.arrow.visibility = if (markersHidden) View.GONE else View.VISIBLE
+            windowManager.updateViewLayout(
+                set.arrow,
+                markerParams(point.x - dp(13), point.y - dp(13), dp(26), dp(26), editable)
+            )
+            if (index == currentPointIndex && sessionActive()) {
+                startMarkerPulse(set.arrow)
             } else {
-                stopMarkerPulse(marker)
-                marker.alpha = 0.75f
-                marker.scaleX = 1f
-                marker.scaleY = 1f
+                stopMarkerPulse(set.arrow)
+                set.arrow.alpha = 1f
+                set.arrow.scaleX = 1f
+                set.arrow.scaleY = 1f
+            }
+
+            set.badge.tag = index
+            set.badge.text = (index + 1).toString()
+            set.badge.setTextColor(color(if (index == expandedPointIndex) R.color.primary else R.color.text_primary))
+            set.badge.visibility = if (markersHidden) View.GONE else View.VISIBLE
+            set.badge.setOnClickListener { view ->
+                val i = view.tag as? Int ?: -1
+                if (i < 0 || sessionActive()) return@setOnClickListener
+                expandedPointIndex = if (expandedPointIndex == i) -1 else i
+                refreshMarkers()
+            }
+            windowManager.updateViewLayout(
+                set.badge,
+                markerParams(point.x + dp(8), point.y - dp(15), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, editable)
+            )
+
+            val showDetail = index == expandedPointIndex && editable
+            set.detail.tag = index
+            set.detail.visibility = if (showDetail) View.VISIBLE else View.GONE
+            if (showDetail) {
+                set.detail.text = buildPointInfo(point, index)
+                val left = if (point.x + dp(24) + dp(160) < screenWidth - dp(8)) {
+                    point.x + dp(24)
+                } else {
+                    (point.x - dp(166)).coerceAtLeast(dp(8))
+                }
+                val top = (point.y - dp(16)).coerceIn(
+                    dp(8),
+                    maxOf(dp(8), screenHeight - dp(96))
+                )
+                windowManager.updateViewLayout(
+                    set.detail,
+                    markerParams(left, top, dp(160), WindowManager.LayoutParams.WRAP_CONTENT, true)
+                )
+            }
+
+            val endArrow = set.endArrow
+            val endBadge = set.endBadge
+            if (endArrow != null && endBadge != null) {
+                val endVisible = isSwipe && !markersHidden
+                endArrow.visibility = if (endVisible) View.VISIBLE else View.GONE
+                endBadge.visibility = if (endVisible) View.VISIBLE else View.GONE
+                if (endVisible) {
+                    endArrow.tag = -(index + 1)
+                    endArrow.setImageResource(markerIcon(point, isEnd = true))
+                    windowManager.updateViewLayout(
+                        endArrow,
+                        markerParams(point.endX - dp(13), point.endY - dp(13), dp(26), dp(26), editable)
+                    )
+                    endBadge.text = getString(R.string.overlay_type_swipe)
+                    windowManager.updateViewLayout(
+                        endBadge,
+                        markerParams(point.endX + dp(8), point.endY - dp(15), WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false)
+                    )
+                }
             }
         }
     }
 
     private fun hideMarkers() {
-        pointMarkers.forEach { marker ->
-            stopMarkerPulse(marker)
-            removeViewSafely(marker)
+        pointMarkers.forEach { set ->
+            listOf(set.arrow, set.badge, set.detail, set.endArrow, set.endBadge).forEach { view ->
+                if (view != null) {
+                    stopMarkerPulse(view)
+                    markerDragStart.remove(view)
+                    removeViewSafely(view)
+                }
+            }
         }
         pointMarkers.clear()
+        swipeLayerView?.visibility = View.GONE
     }
 
     private fun startMarkerPulse(view: View) {

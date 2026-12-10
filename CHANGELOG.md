@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- Added per-point action types: tap, long press (600 ms), and swipe (400 ms with editable start/end points).
+- Replaced circular markers with four-arrow crosshairs; the number badge now expands/collapses point details.
+- Added point marker dragging, saved profiles compatibility, and a hide/show markers button.
+- Point details and editing are disabled while tapping is running or paused.
+- The floating controller now stays where you drop it and only snaps near a screen edge.
+
 ## 1.4.0 (AutoTapper1)
 
 - Renamed the package to `com.yinhush.autotapper1` so the app installs alongside the original.

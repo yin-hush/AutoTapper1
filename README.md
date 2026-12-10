@@ -14,6 +14,14 @@
   <a href="https://github.com/yin-hush/AutoTapper1/pulls"><img src="https://img.shields.io/badge/PRs-welcome-FF7A1A" alt="PRs welcome"></a>
 </p>
 
+## AutoTapper1 1.5.0 新增
+
+- **动作类型**：取点前可选点击 / 长按 / 滑动；滑动需要点两次设置起点和终点，长按默认 600 ms，滑动默认 400 ms。
+- **十字箭头标记**：点位改为四向箭头 + 执行序号，默认只显示序号；点序号展开或收起类型、坐标与参数，运行中不可查看或编辑。
+- **拖动改坐标**：箭头和滑动端点都能拖动；点空白处才新增点位。
+- **隐藏点位**：悬浮条“保存方案”下面的眼睛按钮只切换标记显示，不影响点位执行。
+- **自由悬浮**：竖直条可停放在任意位置，只有靠近屏幕边缘才磁吸。
+
 ## 关于 AutoTapper1（本分支）
 
 AutoTapper1 基于 [TheAnonymous-sys/AutoTapper](https://github.com/TheAnonymous-sys/AutoTapper)（上游 [JX-Lab/AutoTapper](https://github.com/JX-Lab/AutoTapper)，MIT License）修改，由 [yin-hush](https://github.com/yin-hush) 维护。主要改动：

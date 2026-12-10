@@ -46,7 +46,14 @@ class PointListAdapter(
         } else {
             context.getString(R.string.point_delay_global)
         }
-        holder.tvDetails.text = context.getString(
+        val typeText = context.getString(
+            when (TapPoint.normalizeType(point.actionType)) {
+                TapPoint.TYPE_HOLD -> R.string.overlay_type_hold
+                TapPoint.TYPE_SWIPE -> R.string.overlay_type_swipe
+                else -> R.string.overlay_type_tap
+            }
+        )
+        holder.tvDetails.text = "$typeText · " + context.getString(
             R.string.point_detail_template,
             delayText,
             point.repeatCount,
