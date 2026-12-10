@@ -426,9 +426,9 @@ object AutoTapperConfig {
 
 
 /**
- * 手势穿透开关。AutoClickService 在注入手势前同步调用，
- * 所有悬浮窗口（竖条、箭头、序号、详情、虚线层）统一穿透到下层应用。
- * 状态用原子布尔保存，新建窗口时也会遵循当前穿透状态。
+ * 手势穿透开关。AutoClickService 在注入手势前同步调用。
+ * 只切换悬浮控制条；全屏描线层/取点层与点位标记不参与切换，
+ * 避免恢复异常时把透明全屏窗口变成可触摸而挡住整个屏幕。
  */
 object OverlayTouchController {
     @Volatile

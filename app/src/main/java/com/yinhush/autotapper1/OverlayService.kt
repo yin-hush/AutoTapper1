@@ -59,7 +59,9 @@ class OverlayService : Service() {
     private var collapsedHandleView: ImageView? = null
     private var controllerView: View? = null
     private var controllerBarView: LinearLayout? = null
-    private val passthroughOriginalTouchable: MutableMap<View, Boolean> = mutableMapOf()
+    // 手势穿透只作用于控制条；全屏辅助层绝不参与，避免恢复失败时锁死整屏。
+    private var overlayPassthroughApplied = false
+    private var controlHostOriginalTouchable = true
     private var playButtonView: ImageView? = null
     private var addButtonView: ImageView? = null
     private var clearButtonView: ImageView? = null
@@ -368,6 +370,7 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         snapAnimator?.cancel()
+        setOverlayTouchPassthrough(false)
         stopClickingIfNeeded()
         dismissPickerOverlay()
         hideMarkers()
@@ -382,6 +385,7 @@ class OverlayService : Service() {
         pickerActive = false
         clearControllerRefs()
         OverlayTouchController.setPassthrough = null
+        OverlayTouchController.passthroughActive = false
         runCatching { unregisterReceiver(serviceReceiver) }
         super.onDestroy()
     }
@@ -613,7 +617,11 @@ class OverlayService : Service() {
         return FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            windowManager.addView(this, floatLayoutParams(x, y))
+            val params = floatLayoutParams(x, y)
+            if (overlayPassthroughApplied) {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
+            windowManager.addView(this, params)
             controlHostView = this
         }
     }
@@ -1293,47 +1301,35 @@ class OverlayService : Service() {
     }
 
     /**
-     * 脚本手势执行期间让所有悬浮窗口触摸穿透到下层应用。
-     * 竖条在手势结束后立即恢复可点可拖；标记类窗口在运行时本来就不可点。
+     * 只在单次手势注入期间让“控制条”这一个窗口穿透。
+     *
+     * 1.5.3 的问题是同时切换全屏描线层/取点层，并且恢复函数不是幂等的：
+     * 手势取消、重复停止等路径会二次恢复，把原本不可触摸的全屏窗口恢复成可触摸，
+     * 于是整个屏幕被透明悬浮层挡住。这里改为只切换控制条，并用显式布尔量保证
+     * 重复 enable/disable 不会再次改写窗口标志。
      */
     private fun setOverlayTouchPassthrough(enabled: Boolean) {
-        if (enabled && passthroughOriginalTouchable.isNotEmpty()) {
-            // 已经处于穿透中，重复调用不做处理
+        val host = controlHostView
+        if (host == null) {
+            overlayPassthroughApplied = false
             return
         }
-        val views = buildList {
-            controlHostView?.let { add(it) }
-            swipeLayerView?.let { add(it) }
-            pickerView?.let { add(it) }
-            pointMarkers.forEach { set ->
-                add(set.arrow); add(set.badge); add(set.detail)
-                set.endArrow?.let { add(it) }
-                set.endBadge?.let { add(it) }
-            }
-        }
+        if (enabled == overlayPassthroughApplied) return
+        val params = host.layoutParams as? WindowManager.LayoutParams ?: return
         if (enabled) {
-            passthroughOriginalTouchable.clear()
-            views.forEach { view ->
-                val params = view.layoutParams as? WindowManager.LayoutParams ?: return@forEach
-                val wasTouchable =
-                    params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0
-                passthroughOriginalTouchable[view] = wasTouchable
-                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                runCatching { windowManager.updateViewLayout(view, params) }
-            }
+            controlHostOriginalTouchable =
+                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            overlayPassthroughApplied = true
         } else {
-            views.forEach { view ->
-                val params = view.layoutParams as? WindowManager.LayoutParams ?: return@forEach
-                val wasTouchable = passthroughOriginalTouchable[view] ?: true
-                params.flags = if (wasTouchable) {
-                    params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-                } else {
-                    params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                }
-                runCatching { windowManager.updateViewLayout(view, params) }
+            params.flags = if (controlHostOriginalTouchable) {
+                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            } else {
+                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             }
-            passthroughOriginalTouchable.clear()
+            overlayPassthroughApplied = false
         }
+        runCatching { windowManager.updateViewLayout(host, params) }
     }
 
     private fun setControllerFocusable(focusable: Boolean) {
@@ -1356,7 +1352,7 @@ class OverlayService : Service() {
     }
 
     private fun showPickerOverlay() {
-        if (pickerActive) return
+        if (pickerActive || sessionActive()) return
 
         sessionStartCount = AutoTapperConfig.loadPoints(this).size
         settingsExpanded = false
@@ -1551,6 +1547,8 @@ class OverlayService : Service() {
         }
 
         if (settingsExpanded) toggleSettingsPanel()
+        // 取点模式的全屏捕获层绝不能留到脚本运行阶段，否则会挡住整个屏幕。
+        if (pickerActive) finishPicking()
         sendBroadcast(Intent(AutoTapperConfig.ACTION_START_CLICKING).setPackage(packageName))
     }
 
@@ -2020,11 +2018,7 @@ class OverlayService : Service() {
     ): WindowManager.LayoutParams {
         val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-            (if (touchable && !OverlayTouchController.passthroughActive) {
-                0
-            } else {
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            })
+            (if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
         return WindowManager.LayoutParams(
             width,
             height,
@@ -2538,11 +2532,7 @@ class OverlayService : Service() {
             overlayWindowType(),
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                if (active && !OverlayTouchController.passthroughActive) {
-                    0
-                } else {
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                },
+                if (active) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START

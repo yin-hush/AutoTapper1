@@ -21,6 +21,8 @@ class AutoClickService : AccessibilityService() {
     private var isClicking = false
     private var isPaused = false
     private var gestureInFlight = false
+    private var passthroughWatchdog: Runnable? = null
+    private var activeGestureTimeoutMs = 2_000L
     private var pendingAction = AutoTapperConfig.PENDING_NONE
     private var sessionGeneration = 0
     private var roundsCompleted = 0
@@ -65,9 +67,34 @@ class AutoClickService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** 手势注入期间让悬浮窗穿透，点击落到下面的应用；手势结束立即恢复可点。 */
+    /** 手势注入期间只让控制条穿透；任何路径结束手势都必须调用 releaseGesture()。 */
     private fun setOverlayTouchPassthrough(enabled: Boolean) {
         OverlayTouchController.apply(enabled)
+        if (enabled) {
+            clearPassthroughWatchdog()
+            val watchdog = Runnable {
+                // 回调丢失/被系统打断时，兜底恢复控制条，避免用户再也点不到停止按钮。
+                if (gestureInFlight) {
+                    finishStop(showToast = false, message = null)
+                } else {
+                    setOverlayTouchPassthrough(false)
+                }
+            }
+            passthroughWatchdog = watchdog
+            handler.postDelayed(watchdog, activeGestureTimeoutMs)
+        } else {
+            clearPassthroughWatchdog()
+        }
+    }
+
+    private fun clearPassthroughWatchdog() {
+        passthroughWatchdog?.let { handler.removeCallbacks(it) }
+        passthroughWatchdog = null
+    }
+
+    private fun releaseGesture() {
+        gestureInFlight = false
+        setOverlayTouchPassthrough(false)
     }
 
     private fun performClick() {
@@ -104,19 +131,20 @@ class AutoClickService : AccessibilityService() {
         } else {
             point.holdDurationMs.coerceAtLeast(TapPoint.DEFAULT_HOLD_DURATION_MS)
         }
+        activeGestureTimeoutMs = duration + 2_000L
         val gesture: GestureDescription = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
             .build()
 
         gestureInFlight = true
         setOverlayTouchPassthrough(true)
-        val dispatched: Boolean = dispatchGesture(
-            gesture,
+        val dispatched: Boolean = try {
+            dispatchGesture(
+                gesture,
             object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     super.onCompleted(gestureDescription)
-                    gestureInFlight = false
-                    setOverlayTouchPassthrough(false)
+                    releaseGesture()
                     if (generation != sessionGeneration) {
                         if (isClicking) performClick()
                         return
@@ -168,8 +196,7 @@ class AutoClickService : AccessibilityService() {
 
                 override fun onCancelled(gestureDescription: GestureDescription?) {
                     super.onCancelled(gestureDescription)
-                    gestureInFlight = false
-                    setOverlayTouchPassthrough(false)
+                    releaseGesture()
                     if (generation != sessionGeneration) return
                     if (pendingAction == AutoTapperConfig.PENDING_STOP) {
                         finishStop(showToast = false, message = null)
@@ -185,11 +212,14 @@ class AutoClickService : AccessibilityService() {
                     }
                 }
             },
-            null
-        )
+                null
+            )
+        } catch (t: Throwable) {
+            false
+        }
 
         if (!dispatched) {
-            gestureInFlight = false
+            releaseGesture()
             finishStop(showToast = true, message = getString(R.string.click_dispatch_failed))
         }
     }
@@ -278,11 +308,10 @@ class AutoClickService : AccessibilityService() {
         isClicking = false
         isPaused = false
         pendingAction = AutoTapperConfig.PENDING_NONE
-        gestureInFlight = false
         sessionGeneration++
         clearPendingClicks()
         pointRepeatProgress = 0
-        setOverlayTouchPassthrough(false)
+        releaseGesture()
         broadcastClickState()
 
         if (showToast && (wasActive || !message.isNullOrBlank())) {
