@@ -34,7 +34,7 @@
     <string name="point_repeat_help">Tap this point 1–9999 times before moving on.</string>
     <string name="point_hold_label">Press duration (ms)</string>
     <string name="point_hold_help">40 ms is a normal tap; larger values create a long press.</string>
-    <string name="point_settings_invalid">Enter a delay of 0 or more, 1–9999 taps, and a press duration from 20 to 10000 ms.</string>
+    <string name="point_settings_invalid">Enter an interval of at least 0, 1–9999 taps, and a press duration of at least 5 ms.</string>
     <string name="save_changes">Save changes</string>
 
     <string name="profiles_title">Saved Profiles</string>
@@ -72,7 +72,7 @@
     <string name="config_subtitle">Tune the rhythm once; the floating controller uses it instantly.</string>
     <string name="config_intro">Multi-point mode runs each point in order, including its own tap count and hold duration. Actual wait time = point or global delay + random extra.</string>
     <string name="interval_label">Base interval</string>
-    <string name="interval_help">Range: 100 ms or more. Lower values tap faster; 300–800 ms suits most screens, while 1000+ ms is slower but safer.</string>
+    <string name="interval_help">Base interval between rounds, at least 5 ms, no upper limit.</string>
     <string name="random_extra_label">Random extra delay</string>
     <string name="random_extra_help">Range: 0 or more. Adds 0–this value in ms after each tap; 0 keeps a fixed rhythm, while larger values vary it more.</string>
     <string name="repeat_count_label">Rounds</string>
@@ -80,14 +80,17 @@
     <string name="controller_alpha_label">Controller opacity</string>
     <string name="controller_alpha_value">%1$.0f%%</string>
     <string name="default_hold_label">Default press duration</string>
-    <string name="default_hold_help">Range: 20–10000 ms. About 40 ms is a tap; around 500+ ms usually acts as a long press. Larger values hold longer.</string>
+    <string name="default_hold_help">Range: at least 5 ms, no upper limit. About 40 ms is a tap; around 500+ ms usually acts as a long press.</string>
     <string name="default_point_repeat_label">Default taps per point</string>
     <string name="default_point_repeat_help">Range: 1–9999. 1 taps once per round; larger values tap repeatedly before moving to the next point.</string>
     <string name="default_double_gap_label">Default double-tap gap</string>
-    <string name="default_double_gap_help">Range: 50–500 ms between the two presses. Smaller values double-tap faster. Used only for new double-tap points.</string>
+    <string name="default_double_gap_help">Range: at least 5 ms, no upper limit, between the two presses. Smaller values double-tap faster.</string>
     <string name="apply_point_defaults">Apply point settings to all points</string>
+    <string name="reset_settings">Reset to defaults</string>
+    <string name="reset_settings_confirm">Restore all parameters to defaults? Points will not change.</string>
+    <string name="reset_settings_done">Defaults restored</string>
     <string name="point_defaults_applied">Point press duration and tap count applied.</string>
-    <string name="point_defaults_invalid">Press duration must be 20–10000 ms and taps must be 1–9999.</string>
+    <string name="point_defaults_invalid">Press duration must be at least 5 ms and taps must be 1–9999.</string>
     <string name="config_summary_title">Configuration Summary</string>
     <string name="config_summary_template">Multi-point sequence · %1$d points\nWait after each tap: %2$d–%3$d ms\nRounds: %4$s</string>
     <string name="config_summary_repeat_infinite">Infinite (until stopped)</string>
@@ -201,7 +204,7 @@
     <string name="overlay_setting_repeat">Taps per point</string>
     <string name="overlay_settings_apply_all">Tap hold and tap count apply to all points. Long press, swipe and double-tap durations are defaults for new points only.</string>
     <string name="overlay_settings_save_desc">Save quick settings</string>
-    <string name="overlay_settings_invalid">Check the values: interval ≥ 100, random/rounds ≥ 0, hold 20–10000, taps 1–9999.</string>
+    <string name="overlay_settings_invalid">Check the values: interval at least 5 ms, random/rounds at least 0, hold at least 5 ms, taps 1–9999.</string>
     <string name="overlay_settings_saved">Controller settings saved and applied.</string>
     <string name="overlay_add_button_desc">Add tap point</string>
     <string name="overlay_clear_button_desc">Delete last tap point</string>
@@ -244,10 +247,10 @@
     <string name="point_swipe_end_label">Swipe end X / Y</string>
     <string name="point_swipe_duration_label">Swipe duration (ms)</string>
     <string name="point_swipe_hint">300 ms or more is recommended. Too short may be treated as a tap.</string>
-    <string name="point_swipe_invalid">Enter valid end coordinates and a duration from 100 to 2000 ms.</string>
+    <string name="point_swipe_invalid">Enter a valid end point and a duration of at least 5 ms.</string>
     <string name="point_double_gap_label">Double-tap gap (ms)</string>
-    <string name="point_double_gap_help">Range: 50–500 ms between the two presses. Smaller values double-tap faster.</string>
-    <string name="point_double_invalid">Double-tap gap must be 50–500 ms.</string>
+    <string name="point_double_gap_help">Range: at least 5 ms, no upper limit, between the two presses. Smaller values double-tap faster.</string>
+    <string name="point_double_invalid">Double-tap gap must be at least 5 ms.</string>
     <string name="point_action_saved">Point action updated.</string>
     <string name="overlay_status_detail_desc">Status details</string>
     <string name="overlay_profiles_button_desc">Saved profiles</string>

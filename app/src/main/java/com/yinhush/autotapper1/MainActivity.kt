@@ -161,6 +161,18 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btn_apply_point_defaults).setOnClickListener {
             applyPointDefaults()
         }
+        findViewById<View>(R.id.btn_reset_settings).setOnClickListener {
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(R.string.reset_settings)
+                .setMessage(R.string.reset_settings_confirm)
+                .setPositiveButton(R.string.reset_settings) { _, _ ->
+                    AutoTapperConfig.resetAllSettings(this)
+                    loadSavedConfig()
+                    Toast.makeText(this, R.string.reset_settings_done, Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+                .show()
+        }
 
         sliderControllerAlpha.addOnChangeListener { _, value, fromUser ->
             if (fromUser) {
@@ -771,8 +783,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val intervalMs = intervalInput.coerceAtLeast(100L)
-        val randomExtraMs = randomExtraInput.coerceAtLeast(0L)
+        val intervalMs = intervalInput.coerceAtLeast(TapPoint.MIN_TIME_MS)
+        val randomExtraMs = randomExtraInput.coerceAtLeast(TapPoint.MIN_TIME_MS)
         val repeatCount = repeatCountInput.coerceAtLeast(0)
 
         val repeatSummary = if (repeatCount == 0) {

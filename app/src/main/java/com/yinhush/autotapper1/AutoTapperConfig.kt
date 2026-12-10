@@ -5,6 +5,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+/**
+ * 点位写入硬闸。脚本运行期间锁定，任何坐标变更（拖动、编辑、配置、方案切换）
+ * 都会被拒绝，从数据层杜绝“脚本启动后点位被写坏”。
+ */
+object PointWriteGuard {
+    @Volatile
+    var locked: Boolean = false
+}
+
 object AutoTapperConfig {
     const val PREFS_NAME = "autotapper_prefs"
 
@@ -86,6 +95,7 @@ object AutoTapperConfig {
     }
 
     fun savePoints(context: Context, points: List<TapPoint>) {
+        if (PointWriteGuard.locked) return
         prefs(context).edit().putString(KEY_TAP_POINTS, pointsToJson(points).toString()).apply()
     }
 
@@ -174,9 +184,24 @@ object AutoTapperConfig {
         repeatCount: Int
     ) {
         prefs(context).edit()
-            .putLong(KEY_INTERVAL_MS, intervalMs.coerceAtLeast(100L))
-            .putLong(KEY_RANDOM_EXTRA_MS, randomExtraMs.coerceAtLeast(0L))
+            .putLong(KEY_INTERVAL_MS, intervalMs.coerceAtLeast(TapPoint.MIN_TIME_MS))
+            .putLong(KEY_RANDOM_EXTRA_MS, randomExtraMs.coerceAtLeast(TapPoint.MIN_TIME_MS))
             .putInt(KEY_REPEAT_COUNT, repeatCount.coerceAtLeast(0))
+            .apply()
+    }
+
+    /** 恢复全部参数为默认值；不触碰点位数据。 */
+    fun resetAllSettings(context: Context) {
+        prefs(context).edit()
+            .putLong(KEY_INTERVAL_MS, 400L)
+            .putLong(KEY_RANDOM_EXTRA_MS, 80L)
+            .putInt(KEY_REPEAT_COUNT, 0)
+            .putLong(KEY_DEFAULT_HOLD_DURATION_MS, TapPoint.DEFAULT_HOLD_DURATION_MS)
+            .putLong(KEY_DEFAULT_HOLD_ACTION_MS, TapPoint.HOLD_DURATION_MS)
+            .putLong(KEY_DEFAULT_SWIPE_MS, TapPoint.DEFAULT_SWIPE_DURATION_MS)
+            .putLong(KEY_DEFAULT_DOUBLE_GAP_MS, TapPoint.DEFAULT_DOUBLE_GAP_MS)
+            .putInt(KEY_DEFAULT_POINT_REPEAT, 1)
+            .putFloat(KEY_CONTROLLER_ALPHA, 0.9f)
             .apply()
     }
 
@@ -296,7 +321,7 @@ object AutoTapperConfig {
         val active = getActiveProfile(context) ?: return false
         val currentPrefs = prefs(context)
         return active.points != loadPoints(context) ||
-            active.intervalMs != currentPrefs.getLong(KEY_INTERVAL_MS, 400L).coerceAtLeast(100L) ||
+            active.intervalMs != currentPrefs.getLong(KEY_INTERVAL_MS, 400L).coerceAtLeast(TapPoint.MIN_TIME_MS) ||
             active.randomExtraMs != currentPrefs.getLong(
                 KEY_RANDOM_EXTRA_MS,
                 80L
@@ -314,8 +339,9 @@ object AutoTapperConfig {
             id = existingId ?: UUID.randomUUID().toString(),
             name = name,
             points = loadPoints(context),
-            intervalMs = currentPrefs.getLong(KEY_INTERVAL_MS, 400L).coerceAtLeast(100L),
-            randomExtraMs = currentPrefs.getLong(KEY_RANDOM_EXTRA_MS, 80L).coerceAtLeast(0L),
+            intervalMs = currentPrefs.getLong(KEY_INTERVAL_MS, 400L).coerceAtLeast(TapPoint.MIN_TIME_MS),
+            randomExtraMs = currentPrefs.getLong(KEY_RANDOM_EXTRA_MS, 80L)
+                .coerceAtLeast(TapPoint.MIN_TIME_MS),
             repeatCount = currentPrefs.getInt(KEY_REPEAT_COUNT, 0).coerceAtLeast(0)
         )
         if (existingIndex >= 0) profiles[existingIndex] = profile else profiles.add(profile)
@@ -368,8 +394,9 @@ object AutoTapperConfig {
             id = id,
             name = name,
             points = parsePoints(obj.optJSONArray("points") ?: JSONArray()),
-            intervalMs = obj.optLong("intervalMs", 400L).coerceAtLeast(100L),
-            randomExtraMs = obj.optLong("randomExtraMs", 80L).coerceAtLeast(0L),
+            intervalMs = obj.optLong("intervalMs", 400L).coerceAtLeast(TapPoint.MIN_TIME_MS),
+            randomExtraMs = obj.optLong("randomExtraMs", 80L)
+                .coerceAtLeast(TapPoint.MIN_TIME_MS),
             repeatCount = obj.optInt("repeatCount", 0).coerceAtLeast(0)
         )
     }
@@ -434,8 +461,8 @@ object AutoTapperConfig {
         }
     }
 
-    const val MIN_HOLD_DURATION_MS = 20L
-    const val MAX_HOLD_DURATION_MS = 10_000L
+    const val MIN_HOLD_DURATION_MS = TapPoint.MIN_TIME_MS
+    const val MAX_HOLD_DURATION_MS = TapPoint.MAX_TIME_MS
     const val MAX_POINT_REPEAT = 9_999
     const val MAX_PROFILE_NAME_LENGTH = 32
 }

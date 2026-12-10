@@ -34,7 +34,7 @@
     <string name="point_repeat_help">在进入下一点前，连续点击该点 1–9999 次。</string>
     <string name="point_hold_label">按压时长（毫秒）</string>
     <string name="point_hold_help">40 毫秒为普通点击；增大数值可形成长按。</string>
-    <string name="point_settings_invalid">请输入不小于 0 的间隔、1–9999 次连点，以及 20–10000 毫秒的按压时长。</string>
+    <string name="point_settings_invalid">请输入不小于 0 的间隔、1–9999 次连点，以及不小于 5 ms 的按压时长。</string>
     <string name="save_changes">保存修改</string>
 
     <string name="profiles_title">已保存方案</string>
@@ -72,7 +72,7 @@
     <string name="config_subtitle">一次设定点击节奏，悬浮控制器会立即使用。</string>
     <string name="config_intro">多点模式会依次执行每个点位，并包含点位自己的连点次数和按压时长。实际等待 = 点位或全局间隔 + 随机延迟。</string>
     <string name="interval_label">基础间隔</string>
-    <string name="interval_help">范围：至少 100 ms。数值越小点击越快；300–800 ms 适合多数界面，超过 1000 ms 更稳但更慢。</string>
+    <string name="interval_help">每轮之间的基础间隔，不小于 5 ms，无上限。</string>
     <string name="random_extra_label">随机附加延迟</string>
     <string name="random_extra_help">范围：0 或更大。每次额外随机等待 0–该数值 ms；0 为固定节奏，数值越大节奏越不规则。</string>
     <string name="repeat_count_label">点击轮数</string>
@@ -80,14 +80,17 @@
     <string name="controller_alpha_label">悬浮窗透明度</string>
     <string name="controller_alpha_value">%1$.0f%%</string>
     <string name="default_hold_label">默认按压时长</string>
-    <string name="default_hold_help">范围：20–10000 ms。40 ms 接近普通点击；约 500 ms 起通常表现为长按，数值越大按住越久。</string>
+    <string name="default_hold_help">范围：不小于 5 ms，无上限。40 ms 接近普通点击；约 500 ms 起通常表现为长按，数值越大按住越久。</string>
     <string name="default_point_repeat_label">默认每点连点次数</string>
     <string name="default_point_repeat_help">范围：1–9999。1 表示每轮点一次；数值越大，切换到下一点前连续点击越多。</string>
     <string name="default_double_gap_label">默认双击间隔</string>
-    <string name="default_double_gap_help">范围：50–500 ms，指两次按下之间的间隔；数值越小双击越快。仅作为新增双击点位的默认值。</string>
+    <string name="default_double_gap_help">范围：不小于 5 ms，无上限，指两次按下之间的间隔；数值越小双击越快。仅作为新增双击点位的默认值。</string>
     <string name="apply_point_defaults">将点位参数应用到全部点位</string>
+    <string name="reset_settings">恢复默认设置</string>
+    <string name="reset_settings_confirm">恢复所有参数为默认值？点位不会改变。</string>
+    <string name="reset_settings_done">已恢复默认参数</string>
     <string name="point_defaults_applied">已应用点位按压时长和连点次数。</string>
-    <string name="point_defaults_invalid">按压时长应为 20–10000 ms，连点次数应为 1–9999。</string>
+    <string name="point_defaults_invalid">按压时长应不小于 5 ms，连点次数应为 1–9999。</string>
     <string name="config_summary_title">当前配置摘要</string>
     <string name="config_summary_template">多点轮询 · %1$d 个点位\n每次点击后等待：%2$d-%3$d 毫秒\n点击轮数：%4$s</string>
     <string name="config_summary_repeat_infinite">无限（直到手动停止）</string>
@@ -201,7 +204,7 @@
     <string name="overlay_setting_repeat">每点连点</string>
     <string name="overlay_settings_apply_all">点击按压与连点次数会应用到全部点位；长按、滑动与双击时长仅作为新增点位的默认值。</string>
     <string name="overlay_settings_save_desc">保存快捷参数</string>
-    <string name="overlay_settings_invalid">请检查数值：间隔 ≥ 100，随机/轮数 ≥ 0，按压 20–10000，连点 1–9999。</string>
+    <string name="overlay_settings_invalid">请检查数值：间隔不小于 5 ms，随机/轮数不小于 0，按压不小于 5 ms，连点 1–9999。</string>
     <string name="overlay_settings_saved">控制器参数已保存并应用。</string>
     <string name="overlay_add_button_desc">添加点位</string>
     <string name="overlay_clear_button_desc">删除最后一个点位</string>
@@ -244,10 +247,10 @@
     <string name="point_swipe_end_label">滑动终点 X / Y</string>
     <string name="point_swipe_duration_label">滑动持续时间（毫秒）</string>
     <string name="point_swipe_hint">建议 300 ms 以上；太短可能被识别成点击。</string>
-    <string name="point_swipe_invalid">请输入有效的终点坐标，以及 100–2000 ms 的持续时间。</string>
+    <string name="point_swipe_invalid">请输入有效的终点坐标，以及不小于 5 ms 的持续时间。</string>
     <string name="point_double_gap_label">双击间隔（毫秒）</string>
-    <string name="point_double_gap_help">范围：50–500 ms，指两次按下之间的间隔；数值越小双击越快。</string>
-    <string name="point_double_invalid">双击间隔应为 50–500 ms。</string>
+    <string name="point_double_gap_help">范围：不小于 5 ms，无上限，指两次按下之间的间隔；数值越小双击越快。</string>
+    <string name="point_double_invalid">双击间隔应不小于 5 ms。</string>
     <string name="point_action_saved">点位动作已更新。</string>
     <string name="overlay_status_detail_desc">运行状态详情</string>
     <string name="overlay_profiles_button_desc">方案</string>

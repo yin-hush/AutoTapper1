@@ -56,6 +56,8 @@ class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
 
     private var controlHostView: FrameLayout? = null
+    // 状态胶囊与取点类型面板的独立窗口：固定在屏幕顶部，不随悬浮条移动或改变其尺寸
+    private var sideHostView: FrameLayout? = null
     private var controllerView: View? = null
     private var controllerBarView: LinearLayout? = null
     private var collapsedPlayButtonView: ImageView? = null
@@ -368,6 +370,7 @@ class OverlayService : Service() {
         stopClickingIfNeeded()
         dismissPickerOverlay()
         hideMarkers()
+        removeSideHost()
         removeViewSafely(controlHostView)
         removeViewSafely(pickerView)
         removeViewSafely(swipeLayerView)
@@ -391,6 +394,7 @@ class OverlayService : Service() {
         val wasExpanded = isControllerExpanded
         val wasPicking = pickerActive
         hideMarkers()
+        removeSideHost()
         removeViewSafely(controlHostView)
         removeViewSafely(pickerView)
         removeViewSafely(swipeLayerView)
@@ -972,15 +976,46 @@ class OverlayService : Service() {
             anchor = bar
         }
 
-        if (dockOnRight) {
-            mainRow.addView(sideColumn)
-            mainRow.addView(anchor)
-        } else {
-            mainRow.addView(anchor)
-            mainRow.addView(sideColumn)
-        }
+        // 胶囊与面板挂到独立窗口，固定屏幕顶部；悬浮条只保留按钮，位置互不影响
+        mainRow.addView(anchor)
         root.addView(mainRow)
+        attachSideColumn(sideColumn)
         return root
+    }
+
+    /** 把状态胶囊/面板放进独立浮窗，位置固定在屏幕顶部居中，与悬浮条彻底分离。 */
+    private fun attachSideColumn(sideColumn: LinearLayout) {
+        val host = ensureSideHost()
+        host.removeAllViews()
+        host.addView(sideColumn)
+    }
+
+    private fun ensureSideHost(): FrameLayout {
+        sideHostView?.let { return it }
+        return FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayWindowType(),
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = 0
+                y = dp(56)
+            }
+            windowManager.addView(this, params)
+            visibility = View.VISIBLE
+            sideHostView = this
+        }
+    }
+
+    private fun removeSideHost() {
+        removeViewSafely(sideHostView)
+        sideHostView = null
     }
 
     /**
@@ -2301,6 +2336,11 @@ class OverlayService : Service() {
             }
 
             MotionEvent.ACTION_MOVE -> {
+                // 状态在按下后翻转（脚本启动）时丢弃本次拖动，防止旧基准写坏坐标
+                if (sessionActive() || PointWriteGuard.locked) {
+                    markerDragStart.remove(view)
+                    return@OnTouchListener true
+                }
                 val start = markerDragStart[view] ?: return@OnTouchListener true
                 val dx = event.rawX.toInt() - start[0]
                 val dy = event.rawY.toInt() - start[1]
@@ -2356,8 +2396,9 @@ class OverlayService : Service() {
         val globalIntervalMs = prefs.getLong(
             AutoTapperConfig.KEY_INTERVAL_MS,
             400L
-        ).coerceAtLeast(100L)
-        val randomExtraMs = prefs.getLong(AutoTapperConfig.KEY_RANDOM_EXTRA_MS, 80L).coerceAtLeast(0L)
+        ).coerceAtLeast(TapPoint.MIN_TIME_MS)
+        val randomExtraMs = prefs.getLong(AutoTapperConfig.KEY_RANDOM_EXTRA_MS, 80L)
+            .coerceAtLeast(TapPoint.MIN_TIME_MS)
         val repeatCount = prefs.getInt(AutoTapperConfig.KEY_REPEAT_COUNT, 0).coerceAtLeast(0)
         val currentPoint = AutoTapperConfig.loadPoints(this).getOrNull(currentPointIndex)
         val intervalMs = currentPoint?.delayMs?.takeIf { it > 0L } ?: globalIntervalMs
