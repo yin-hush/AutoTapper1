@@ -46,6 +46,8 @@ object AutoTapperConfig {
     const val ACTION_CLICK_STATE_CHANGED = "com.yinhush.autotapper1.action.CLICK_STATE_CHANGED"
     const val ACTION_CONTROLLER_ALPHA_CHANGED = "com.yinhush.autotapper1.action.CONTROLLER_ALPHA_CHANGED"
     const val ACTION_EDIT_POINT = "com.yinhush.autotapper1.action.EDIT_POINT"
+    const val ACTION_OVERLAY_TOUCH_PASSTHROUGH =
+        "com.yinhush.autotapper1.action.OVERLAY_TOUCH_PASSTHROUGH"
 
     const val EXTRA_TAP_X = "extra_tap_x"
     const val EXTRA_TAP_Y = "extra_tap_y"
@@ -57,6 +59,7 @@ object AutoTapperConfig {
     const val EXTRA_POINT_REPEAT_PROGRESS = "extra_point_repeat_progress"
     const val EXTRA_PENDING_ACTION = "extra_pending_action"
     const val EXTRA_POINT_INDEX = "extra_point_index"
+    const val EXTRA_TOUCH_PASSTHROUGH = "extra_touch_passthrough"
 
     const val PENDING_NONE = 0
     const val PENDING_PAUSE = 1
@@ -393,4 +396,18 @@ object AutoTapperConfig {
     const val MAX_HOLD_DURATION_MS = 10_000L
     const val MAX_POINT_REPEAT = 9_999
     const val MAX_PROFILE_NAME_LENGTH = 32
+}
+
+
+/**
+ * 手势穿透开关。AutoClickService 在注入手势前同步调用，
+ * 保证悬浮窗在手势真正派发之前已经变为可穿透，不会点到悬浮窗本身。
+ */
+object OverlayTouchController {
+    @Volatile
+    var setPassthrough: ((Boolean) -> Unit)? = null
+
+    fun apply(enabled: Boolean) {
+        setPassthrough?.invoke(enabled)
+    }
 }

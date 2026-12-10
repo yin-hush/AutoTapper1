@@ -41,6 +41,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.RadioGroup
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -247,7 +248,6 @@ class OverlayService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 AutoTapperConfig.ACTION_CLICK_STATE_CHANGED -> {
-                    val wasClicking = isClicking
                     isClicking = intent.getBooleanExtra(AutoTapperConfig.EXTRA_IS_CLICKING, false)
                     isPaused = intent.getBooleanExtra(AutoTapperConfig.EXTRA_IS_PAUSED, false)
                     currentPointIndex =
@@ -264,9 +264,6 @@ class OverlayService : Service() {
                         AutoTapperConfig.EXTRA_PENDING_ACTION,
                         AutoTapperConfig.PENDING_NONE
                     )
-                    if (!wasClicking && isClicking && isControllerExpanded) {
-                        showCollapsedHandle()
-                    }
                     refreshControllerState()
                     refreshMarkers()
                     refreshNotification()
@@ -280,6 +277,15 @@ class OverlayService : Service() {
                 AutoTapperConfig.ACTION_CONTROLLER_ALPHA_CHANGED -> {
                     refreshControllerAlpha()
                 }
+
+                AutoTapperConfig.ACTION_OVERLAY_TOUCH_PASSTHROUGH -> {
+                    setOverlayTouchPassthrough(
+                        intent.getBooleanExtra(
+                            AutoTapperConfig.EXTRA_TOUCH_PASSTHROUGH,
+                            false
+                        )
+                    )
+                }
             }
         }
     }
@@ -292,6 +298,9 @@ class OverlayService : Service() {
         applyThemePreference()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         controllerAlpha = AutoTapperConfig.getControllerAlpha(this)
+        OverlayTouchController.setPassthrough = { enabled ->
+            setOverlayTouchPassthrough(enabled)
+        }
         barMoreExpanded = AutoTapperConfig.getOverlayMoreExpanded(this)
         markersHidden = AutoTapperConfig.areMarkersHidden(this)
         registerServiceReceiver()
@@ -363,6 +372,7 @@ class OverlayService : Service() {
         pickerView = null
         pickerActive = false
         clearControllerRefs()
+        OverlayTouchController.setPassthrough = null
         runCatching { unregisterReceiver(serviceReceiver) }
         super.onDestroy()
     }
@@ -417,6 +427,7 @@ class OverlayService : Service() {
             addAction(AutoTapperConfig.ACTION_CLICK_STATE_CHANGED)
             addAction(AutoTapperConfig.ACTION_POINT_SELECTED)
             addAction(AutoTapperConfig.ACTION_CONTROLLER_ALPHA_CHANGED)
+            addAction(AutoTapperConfig.ACTION_OVERLAY_TOUCH_PASSTHROUGH)
         }
         ContextCompat.registerReceiver(
             this,
@@ -532,7 +543,7 @@ class OverlayService : Service() {
         updateControlHostPosition(host, x, y)
         view.post {
             if (controllerView === view) {
-                snapToNearestEdge(host, animate)
+                keepWindowInPlace(host)
             }
         }
 
@@ -570,7 +581,7 @@ class OverlayService : Service() {
             if (controllerView !== view) {
                 return@post
             }
-            snapToNearestEdge(host, animate)
+            keepWindowInPlace(host)
         }
 
         refreshControllerState()
@@ -606,6 +617,27 @@ class OverlayService : Service() {
         params.x = floatX
         params.y = floatY
         windowManager.updateViewLayout(windowView, params)
+    }
+
+    /**
+     * 内容变化后保持悬浮窗停在原处，只在越界时做最小平移。
+     * 不做边缘吸附，也不播放动画；吸附只发生在用户手动拖动松手时。
+     */
+    private fun keepWindowInPlace(view: View) {
+        val windowView = resolveWindowView(view)
+        if (windowView.width <= 0 || windowView.height <= 0) return
+        val params = windowView.layoutParams as? WindowManager.LayoutParams ?: return
+        val newX = params.x.coerceIn(0, maxOf(0, screenWidth - windowView.width))
+        val newY = params.y.coerceIn(
+            dp(8),
+            maxOf(dp(8), screenHeight - windowView.height - dp(8))
+        )
+        if (newX == params.x && newY == params.y) return
+        params.x = newX
+        params.y = newY
+        floatX = newX
+        floatY = newY
+        runCatching { windowManager.updateViewLayout(windowView, params) }
     }
 
     private fun snapToNearestEdge(view: View, animate: Boolean) {
@@ -868,10 +900,10 @@ class OverlayService : Service() {
                 bar.addView(foldButton)
                 if (barMoreExpanded) {
                     bar.addView(barDivider())
-                    bar.addView(settingsButton)
                     bar.addView(profilesButton)
                     bar.addView(saveProfileButton)
                     bar.addView(hideMarkersButton)
+                    bar.addView(settingsButton)
                 }
                 bar.addView(barDivider())
                 bar.addView(collapseButton)
@@ -970,7 +1002,7 @@ class OverlayService : Service() {
         statusDetailExpanded = !statusDetailExpanded
         refreshControllerState()
         controllerView?.post {
-            controllerView?.let { snapToNearestEdge(it, animate = true) }
+            controllerView?.let { keepWindowInPlace(it) }
         }
     }
 
@@ -1190,7 +1222,7 @@ class OverlayService : Service() {
             panel.translationY = -dp(8).toFloat()
             panel.animate().alpha(1f).translationY(0f).setDuration(200L).start()
             panel.post {
-                controllerView?.let { snapToNearestEdge(it, animate = true) }
+                controllerView?.let { keepWindowInPlace(it) }
             }
         } else {
             setControllerFocusable(false)
@@ -1201,11 +1233,26 @@ class OverlayService : Service() {
                 .withEndAction {
                     panel.visibility = View.GONE
                     controllerView?.post {
-                        controllerView?.let { snapToNearestEdge(it, animate = true) }
+                        controllerView?.let { keepWindowInPlace(it) }
                     }
                 }
                 .start()
         }
+    }
+
+    /**
+     * 脚本手势执行期间让悬浮窗触摸穿透到下层应用。
+     * 只切换 FLAG_NOT_TOUCHABLE，不改位置和形态；手势结束后恢复，用户仍可点悬浮窗。
+     */
+    private fun setOverlayTouchPassthrough(enabled: Boolean) {
+        val view = controlHostView ?: return
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        params.flags = if (enabled) {
+            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        }
+        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     private fun setControllerFocusable(focusable: Boolean) {
@@ -1346,7 +1393,7 @@ class OverlayService : Service() {
         controllerView = view
         view.post {
             if (controllerView === view) {
-                snapToNearestEdge(host, animate = false)
+                keepWindowInPlace(host)
             }
         }
         refreshControllerState()
@@ -1520,11 +1567,11 @@ class OverlayService : Service() {
         }
         updateStatusDot()
 
-        // 胶囊出现或消失会改变悬浮窗宽度，需要重新吸附到屏幕边缘。
+        // 胶囊显隐会改变悬浮窗宽度，只做越界收敛，保持用户放下的位置不变。
         if (wrap != null && showCapsule != statusCapsuleVisible) {
             statusCapsuleVisible = showCapsule
             wrap.post {
-                controlHostView?.let { snapToNearestEdge(it, animate = true) }
+                controlHostView?.let { keepWindowInPlace(it) }
             }
         }
     }
@@ -1632,44 +1679,11 @@ class OverlayService : Service() {
             .setSingleChoiceItems(labels, checked) { choice, which ->
                 val target = profiles[which]
                 choice.dismiss()
-                switchToProfile(target)
+                activateProfileFromOverlay(target.id)
             }
             .setNegativeButton(R.string.cancel_capture, null)
             .create()
         showOverlayDialog(dialog, showKeyboard = false)
-    }
-
-    /** 切换方案；当前配置有未保存的修改时先询问保存还是放弃。 */
-    private fun switchToProfile(target: AutomationProfile) {
-        if (isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) return
-
-        val active = AutoTapperConfig.getActiveProfile(this)
-        if (active != null && AutoTapperConfig.isActiveProfileModified(this)) {
-            showOverlayConfirmDialog(
-                titleRes = R.string.profile_unsaved_title,
-                message = getString(R.string.profile_unsaved_message, active.name),
-                positiveRes = R.string.profile_save_and_switch,
-                neutralRes = R.string.profile_discard_and_switch,
-                onPositive = {
-                    AutoTapperConfig.saveCurrentProfile(this, active.name)
-                    activateProfileFromOverlay(target.id)
-                },
-                onNeutral = { activateProfileFromOverlay(target.id) }
-            )
-            return
-        }
-        if (active == null && AutoTapperConfig.loadPoints(this).isNotEmpty()) {
-            showOverlayConfirmDialog(
-                titleRes = R.string.profile_unsaved_title,
-                message = getString(R.string.profile_unsaved_current_message),
-                positiveRes = R.string.profile_save_and_switch,
-                neutralRes = R.string.profile_discard_and_switch,
-                onPositive = { showOverlaySaveProfileDialog(pendingSwitchProfileId = target.id) },
-                onNeutral = { activateProfileFromOverlay(target.id) }
-            )
-            return
-        }
-        activateProfileFromOverlay(target.id)
     }
 
     private fun activateProfileFromOverlay(profileId: String) {
@@ -1881,12 +1895,16 @@ class OverlayService : Service() {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+            // 标记窗口用屏幕绝对坐标，这里换算到全屏图层自己的坐标系，
+            // 保证虚线两端正好落在两个箭头的中心。
+            val origin = IntArray(2)
+            getLocationOnScreen(origin)
             lines.forEach { (start, end) ->
                 canvas.drawLine(
-                    start.first.toFloat(),
-                    start.second.toFloat(),
-                    end.first.toFloat(),
-                    end.second.toFloat(),
+                    (start.first - origin[0]).toFloat(),
+                    (start.second - origin[1]).toFloat(),
+                    (end.first - origin[0]).toFloat(),
+                    (end.second - origin[1]).toFloat(),
                     paint
                 )
             }
@@ -1938,9 +1956,10 @@ class OverlayService : Service() {
     private fun newMarkerBadge(): TextView = TextView(this).apply {
         textSize = 11f
         gravity = Gravity.CENTER
-        setTextColor(color(R.color.text_primary))
-        background = roundedDrawable(color(R.color.card_bg), color(R.color.outline), 8f)
-        setPadding(dp(3), dp(1), dp(3), dp(1))
+        setTextColor(color(R.color.on_primary))
+        background = roundedDrawable(color(R.color.primary), color(R.color.primary_dark), 8f)
+        setPadding(dp(4), dp(2), dp(4), dp(2))
+        minWidth = dp(18)
     }
 
     private fun newMarkerDetail(): TextView = TextView(this).apply {
@@ -1959,12 +1978,109 @@ class OverlayService : Service() {
         }
     }
 
+    /** 直接在悬浮层弹出点位编辑表单，不启动主界面，游戏画面保持在前台。 */
     private fun openPointEditor(index: Int) {
-        val intent = Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            putExtra(AutoTapperConfig.EXTRA_POINT_INDEX, index)
+        if (sessionActive()) return
+        val point = AutoTapperConfig.loadPoints(this).getOrNull(index) ?: return
+        val view = LayoutInflater.from(this).inflate(R.layout.dialog_point_settings, null)
+        val delayInput = view.findViewById<EditText>(R.id.et_point_delay)
+        val repeatInput = view.findViewById<EditText>(R.id.et_point_repeat)
+        val holdInput = view.findViewById<EditText>(R.id.et_point_hold)
+        val actionGroup = view.findViewById<RadioGroup>(R.id.rg_point_action)
+        val swipeSettings = view.findViewById<View>(R.id.group_swipe_settings)
+        val endXInput = view.findViewById<EditText>(R.id.et_point_end_x)
+        val endYInput = view.findViewById<EditText>(R.id.et_point_end_y)
+        val swipeDurationInput = view.findViewById<EditText>(R.id.et_point_swipe_duration)
+
+        delayInput.setText(point.delayMs.toString())
+        repeatInput.setText(point.repeatCount.toString())
+        holdInput.setText(point.holdDurationMs.toString())
+        actionGroup.check(
+            when (TapPoint.normalizeType(point.actionType)) {
+                TapPoint.TYPE_HOLD -> R.id.rb_point_hold
+                TapPoint.TYPE_SWIPE -> R.id.rb_point_swipe
+                else -> R.id.rb_point_tap
+            }
+        )
+        endXInput.setText(if (point.endX >= 0) point.endX.toString() else "")
+        endYInput.setText(if (point.endY >= 0) point.endY.toString() else "")
+        swipeDurationInput.setText(point.swipeDurationMs.toString())
+        fun selectedType(): String = when (actionGroup.checkedRadioButtonId) {
+            R.id.rb_point_hold -> TapPoint.TYPE_HOLD
+            R.id.rb_point_swipe -> TapPoint.TYPE_SWIPE
+            else -> TapPoint.TYPE_TAP
         }
-        startActivity(intent)
+        fun syncSwipeFields() {
+            swipeSettings.visibility = if (selectedType() == TapPoint.TYPE_SWIPE) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+        }
+        syncSwipeFields()
+        actionGroup.setOnCheckedChangeListener { _, _ -> syncSwipeFields() }
+
+        val dialog = overlayDialogBuilder()
+            .setTitle(getString(R.string.edit_point_title, index + 1, point.x, point.y))
+            .setView(view)
+            .setPositiveButton(R.string.save_changes, null)
+            .setNegativeButton(R.string.cancel_capture, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val delay = delayInput.text.toString().toLongOrNull()
+                val repeat = repeatInput.text.toString().toIntOrNull()
+                val hold = holdInput.text.toString().toLongOrNull()
+                val type = selectedType()
+                val endX = endXInput.text.toString().toIntOrNull()
+                val endY = endYInput.text.toString().toIntOrNull()
+                val swipeDuration = swipeDurationInput.text.toString().toLongOrNull()
+                val swipeValid = type != TapPoint.TYPE_SWIPE || (
+                    endX != null && endX >= 0 && endY != null && endY >= 0 &&
+                        swipeDuration != null &&
+                        swipeDuration in TapPoint.MIN_SWIPE_DURATION_MS..TapPoint.MAX_SWIPE_DURATION_MS
+                    )
+                val valid = delay != null && delay >= 0L &&
+                    repeat != null && repeat in 1..AutoTapperConfig.MAX_POINT_REPEAT &&
+                    hold != null && hold in (
+                        AutoTapperConfig.MIN_HOLD_DURATION_MS..
+                            AutoTapperConfig.MAX_HOLD_DURATION_MS
+                        ) && swipeValid
+                if (!valid) {
+                    val messageRes = if (!swipeValid) {
+                        R.string.point_swipe_invalid
+                    } else {
+                        R.string.point_settings_invalid
+                    }
+                    Toast.makeText(this, messageRes, Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                AutoTapperConfig.updatePointAt(
+                    this,
+                    index,
+                    point.copy(
+                        delayMs = delay!!,
+                        repeatCount = repeat!!,
+                        holdDurationMs = hold!!,
+                        actionType = type,
+                        endX = if (type == TapPoint.TYPE_SWIPE) endX!! else -1,
+                        endY = if (type == TapPoint.TYPE_SWIPE) endY!! else -1,
+                        swipeDurationMs = if (type == TapPoint.TYPE_SWIPE) {
+                            swipeDuration!!
+                        } else {
+                            TapPoint.DEFAULT_SWIPE_DURATION_MS
+                        }
+                    )
+                )
+                dialog.dismiss()
+                expandedPointIndex = -1
+                broadcastPointsChanged()
+                refreshControllerState()
+                refreshMarkers()
+                Toast.makeText(this, R.string.point_action_saved, Toast.LENGTH_SHORT).show()
+            }
+        }
+        showOverlayDialog(dialog, showKeyboard = true)
     }
 
     private fun buildPointInfo(point: TapPoint, index: Int): String {
@@ -1995,9 +2111,13 @@ class OverlayService : Service() {
         val index = if (isEnd) -rawTag - 1 else rawTag
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val point = AutoTapperConfig.loadPoints(this).getOrNull(index) ?: return@OnTouchListener true
+                val point = AutoTapperConfig.loadPoints(this).getOrNull(index)
+                    ?: return@OnTouchListener true
+                // 终点必须以终点坐标为基准，起点以起点坐标为基准
+                val baseX = if (isEnd) point.endX else point.x
+                val baseY = if (isEnd) point.endY else point.y
                 markerDragStart[view] = intArrayOf(
-                    event.rawX.toInt(), event.rawY.toInt(), point.x, point.y
+                    event.rawX.toInt(), event.rawY.toInt(), baseX, baseY
                 )
                 expandedPointIndex = -1
                 true
@@ -2010,21 +2130,23 @@ class OverlayService : Service() {
                 if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                     val point = AutoTapperConfig.loadPoints(this).getOrNull(index)
                         ?: return@OnTouchListener true
+                    val nx = (start[2] + dx).coerceIn(0, screenWidth)
+                    val ny = (start[3] + dy).coerceIn(0, screenHeight)
                     val updated = if (isEnd) {
-                        point.copy(
-                            endX = (start[2] + dx).coerceIn(0, screenWidth),
-                            endY = (start[3] + dy).coerceIn(0, screenHeight)
-                        )
+                        point.copy(endX = nx, endY = ny)
                     } else {
-                        point.copy(
-                            x = (start[2] + dx).coerceIn(0, screenWidth),
-                            y = (start[3] + dy).coerceIn(0, screenHeight)
-                        )
+                        point.copy(x = nx, y = ny)
                     }
                     if (updated != point) {
                         AutoTapperConfig.updatePointAt(this, index, updated)
-                        broadcastPointsChanged()
-                        refreshMarkers()
+                        // 只移动当前标记、只重画虚线，不重建窗口，保证跟手
+                        val lp = view.layoutParams as? WindowManager.LayoutParams
+                        if (lp != null) {
+                            lp.x = nx - dp(13)
+                            lp.y = ny - dp(13)
+                            runCatching { windowManager.updateViewLayout(view, lp) }
+                        }
+                        refreshSwipeLines()
                     }
                 }
                 true
@@ -2032,6 +2154,7 @@ class OverlayService : Service() {
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 markerDragStart.remove(view)
+                broadcastPointsChanged()
                 refreshMarkers()
                 true
             }
@@ -2111,6 +2234,16 @@ class OverlayService : Service() {
         return coordinates
     }
 
+    /** 只更新滑动虚线，拖动时调用，避免重建标记窗口打断触摸。 */
+    private fun refreshSwipeLines() {
+        val layer = swipeLayerView ?: return
+        val points = AutoTapperConfig.loadPoints(this)
+        layer.lines = points.filter {
+            it.actionType == TapPoint.TYPE_SWIPE && it.endX >= 0 && it.endY >= 0
+        }.map { (it.x to it.y) to (it.endX to it.endY) }
+        layer.invalidate()
+    }
+
     private fun refreshMarkers() {
         val points = AutoTapperConfig.loadPoints(this)
         if (!isControllerExpanded || points.isEmpty() || markersHidden) {
@@ -2122,10 +2255,7 @@ class OverlayService : Service() {
 
         val layer = ensureSwipeLayer()
         layer.visibility = View.VISIBLE
-        layer.lines = points.filter {
-            it.actionType == TapPoint.TYPE_SWIPE && it.endX >= 0 && it.endY >= 0
-        }.map { (it.x to it.y) to (it.endX to it.endY) }
-        layer.invalidate()
+        refreshSwipeLines()
 
         while (pointMarkers.size < points.size) {
             val arrow = newMarkerArrow()
@@ -2161,6 +2291,7 @@ class OverlayService : Service() {
 
             set.arrow.tag = index
             set.arrow.setImageResource(markerIcon(point))
+            set.arrow.setColorFilter(color(R.color.primary))
             set.arrow.visibility = if (markersHidden) View.GONE else View.VISIBLE
             windowManager.updateViewLayout(
                 set.arrow,
@@ -2177,7 +2308,11 @@ class OverlayService : Service() {
 
             set.badge.tag = index
             set.badge.text = (index + 1).toString()
-            set.badge.setTextColor(color(if (index == expandedPointIndex) R.color.primary else R.color.text_primary))
+            set.badge.background = roundedDrawable(
+                color(if (index == expandedPointIndex) R.color.primary_dark else R.color.primary),
+                color(R.color.primary_dark),
+                8f
+            )
             set.badge.visibility = if (markersHidden) View.GONE else View.VISIBLE
             set.badge.setOnClickListener { view ->
                 val i = view.tag as? Int ?: -1
@@ -2219,6 +2354,7 @@ class OverlayService : Service() {
                 if (endVisible) {
                     endArrow.tag = -(index + 1)
                     endArrow.setImageResource(markerIcon(point, isEnd = true))
+                    endArrow.setColorFilter(color(R.color.primary))
                     windowManager.updateViewLayout(
                         endArrow,
                         markerParams(point.endX - dp(13), point.endY - dp(13), dp(26), dp(26), editable)

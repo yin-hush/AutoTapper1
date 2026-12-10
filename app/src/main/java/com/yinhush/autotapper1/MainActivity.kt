@@ -174,22 +174,6 @@ class MainActivity : AppCompatActivity() {
 
         loadSavedConfig()
         updateStatus()
-        handleEditIntent(intent)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleEditIntent(intent)
-    }
-
-    /** 悬浮窗点开点位信息卡后跳回本页直接进入点位编辑。 */
-    private fun handleEditIntent(intent: Intent?) {
-        val index = intent?.getIntExtra(AutoTapperConfig.EXTRA_POINT_INDEX, -1) ?: -1
-        if (index >= 0) {
-            intent?.removeExtra(AutoTapperConfig.EXTRA_POINT_INDEX)
-            window.decorView.post { showPointEditor(index) }
-        }
     }
 
     override fun onStart() {
@@ -544,34 +528,7 @@ class MainActivity : AppCompatActivity() {
                 val active = AutoTapperConfig.getActiveProfile(this)
                 dialog.dismiss()
                 if (active?.id == target.id) return@setSingleChoiceItems
-                if (active == null && AutoTapperConfig.loadPoints(this).isNotEmpty()) {
-                    AlertDialog.Builder(this)
-                        .setTitle(R.string.profile_unsaved_title)
-                        .setMessage(R.string.profile_unsaved_current_message)
-                        .setPositiveButton(R.string.profile_save_and_switch) { _, _ ->
-                            showSaveProfileDialog { activateProfile(target.id) }
-                        }
-                        .setNeutralButton(R.string.profile_discard_and_switch) { _, _ ->
-                            activateProfile(target.id)
-                        }
-                        .setNegativeButton(R.string.cancel_capture, null)
-                        .show()
-                } else if (active != null && AutoTapperConfig.isActiveProfileModified(this)) {
-                    AlertDialog.Builder(this)
-                        .setTitle(R.string.profile_unsaved_title)
-                        .setMessage(getString(R.string.profile_unsaved_message, active.name))
-                        .setPositiveButton(R.string.profile_save_and_switch) { _, _ ->
-                            saveProfileNow(active.name)
-                            activateProfile(target.id)
-                        }
-                        .setNeutralButton(R.string.profile_discard_and_switch) { _, _ ->
-                            activateProfile(target.id)
-                        }
-                        .setNegativeButton(R.string.cancel_capture, null)
-                        .show()
-                } else {
-                    activateProfile(target.id)
-                }
+                activateProfile(target.id)
             }
             .setNegativeButton(R.string.cancel_capture, null)
             .show()

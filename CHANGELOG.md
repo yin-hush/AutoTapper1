@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.1
+
+- Restored the brand-orange color for point markers and number badges.
+- The floating bar now stays where you drop it; adding points, picking, folding, and settings no longer move it. Only a manual drag release snaps to an edge.
+- Editing a point now opens a dialog on the overlay layer instead of jumping back to the app.
+- Tapping a saved profile switches to it directly without the unsaved-changes prompt.
+- Moved the settings button to the bottom of the expanded button group.
+- Fixed swipe drag: the end point now uses its own coordinates as the drag base, dragging no longer rebuilds marker windows, and the dashed line shares the same coordinate system as the markers.
+- Script gestures now pass through the floating window to the app underneath; the script never moves or collapses the overlay.
+
+
 ## 1.5.0
 
 - Added per-point action types: tap, long press (600 ms), and swipe (400 ms with editable start/end points).

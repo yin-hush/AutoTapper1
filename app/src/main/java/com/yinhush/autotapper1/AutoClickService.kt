@@ -65,6 +65,11 @@ class AutoClickService : AccessibilityService() {
         super.onDestroy()
     }
 
+    /** 手势注入期间让悬浮窗穿透，点击落到下面的应用；手势结束立即恢复可点。 */
+    private fun setOverlayTouchPassthrough(enabled: Boolean) {
+        OverlayTouchController.apply(enabled)
+    }
+
     private fun performClick() {
         if (!isClicking) {
             return
@@ -104,12 +109,14 @@ class AutoClickService : AccessibilityService() {
             .build()
 
         gestureInFlight = true
+        setOverlayTouchPassthrough(true)
         val dispatched: Boolean = dispatchGesture(
             gesture,
             object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     super.onCompleted(gestureDescription)
                     gestureInFlight = false
+                    setOverlayTouchPassthrough(false)
                     if (generation != sessionGeneration) {
                         if (isClicking) performClick()
                         return
@@ -162,6 +169,7 @@ class AutoClickService : AccessibilityService() {
                 override fun onCancelled(gestureDescription: GestureDescription?) {
                     super.onCancelled(gestureDescription)
                     gestureInFlight = false
+                    setOverlayTouchPassthrough(false)
                     if (generation != sessionGeneration) return
                     if (pendingAction == AutoTapperConfig.PENDING_STOP) {
                         finishStop(showToast = false, message = null)
@@ -274,6 +282,7 @@ class AutoClickService : AccessibilityService() {
         sessionGeneration++
         clearPendingClicks()
         pointRepeatProgress = 0
+        setOverlayTouchPassthrough(false)
         broadcastClickState()
 
         if (showToast && (wasActive || !message.isNullOrBlank())) {
