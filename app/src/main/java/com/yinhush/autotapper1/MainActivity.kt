@@ -41,6 +41,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etRepeatCount: EditText
     private lateinit var etDefaultHoldMs: EditText
     private lateinit var etDefaultPointRepeat: EditText
+    private lateinit var etDefaultDoubleGap: EditText
     private lateinit var sliderControllerAlpha: Slider
     private lateinit var tvControllerAlphaValue: TextView
     private lateinit var tvProfileName: TextView
@@ -93,6 +94,7 @@ class MainActivity : AppCompatActivity() {
         etRepeatCount = findViewById(R.id.et_repeat_count)
         etDefaultHoldMs = findViewById(R.id.et_default_hold_ms)
         etDefaultPointRepeat = findViewById(R.id.et_default_point_repeat)
+        etDefaultDoubleGap = findViewById(R.id.et_default_double_gap)
         sliderControllerAlpha = findViewById(R.id.slider_controller_alpha)
         tvControllerAlphaValue = findViewById(R.id.tv_controller_alpha_value)
         tvProfileName = findViewById(R.id.tv_profile_name)
@@ -202,6 +204,7 @@ class MainActivity : AppCompatActivity() {
         etRepeatCount.setText(prefs.getInt(AutoTapperConfig.KEY_REPEAT_COUNT, 0).toString())
         etDefaultHoldMs.setText(AutoTapperConfig.getDefaultHoldDuration(this).toString())
         etDefaultPointRepeat.setText(AutoTapperConfig.getDefaultPointRepeat(this).toString())
+        etDefaultDoubleGap.setText(AutoTapperConfig.getDefaultDoubleGapMs(this).toString())
 
         val alpha = AutoTapperConfig.getControllerAlpha(this)
         sliderControllerAlpha.value = alpha
@@ -257,14 +260,19 @@ class MainActivity : AppCompatActivity() {
     private fun applyPointDefaults() {
         val hold = etDefaultHoldMs.text.toString().toLongOrNull()
         val repeats = etDefaultPointRepeat.text.toString().toIntOrNull()
+        val gap = etDefaultDoubleGap.text.toString().toLongOrNull()
         val valid = hold != null && hold in AutoTapperConfig.MIN_HOLD_DURATION_MS..
             AutoTapperConfig.MAX_HOLD_DURATION_MS && repeats != null &&
-            repeats in 1..AutoTapperConfig.MAX_POINT_REPEAT
+            repeats in 1..AutoTapperConfig.MAX_POINT_REPEAT &&
+            gap != null && gap in TapPoint.MIN_DOUBLE_GAP_MS..TapPoint.MAX_DOUBLE_GAP_MS
         if (!valid) {
             Toast.makeText(this, R.string.point_defaults_invalid, Toast.LENGTH_LONG).show()
             return
         }
         AutoTapperConfig.saveDefaultPointSettings(this, hold!!, repeats!!)
+        AutoTapperConfig.prefs(this).edit()
+            .putLong(AutoTapperConfig.KEY_DEFAULT_DOUBLE_GAP_MS, gap!!)
+            .apply()
         AutoTapperConfig.applyDefaultPointSettingsToAll(this)
         loadAndShowPoints()
         sendBroadcast(Intent(AutoTapperConfig.ACTION_POINT_SELECTED).setPackage(packageName))
@@ -379,6 +387,8 @@ class MainActivity : AppCompatActivity() {
         val endXInput = view.findViewById<EditText>(R.id.et_point_end_x)
         val endYInput = view.findViewById<EditText>(R.id.et_point_end_y)
         val swipeDurationInput = view.findViewById<EditText>(R.id.et_point_swipe_duration)
+        val doubleSettings = view.findViewById<View>(R.id.group_double_settings)
+        val doubleGapInput = view.findViewById<EditText>(R.id.et_point_double_gap)
         delayInput.setText(point.delayMs.toString())
         repeatInput.setText(point.repeatCount.toString())
         holdInput.setText(point.holdDurationMs.toString())
@@ -386,19 +396,27 @@ class MainActivity : AppCompatActivity() {
             when (TapPoint.normalizeType(point.actionType)) {
                 TapPoint.TYPE_HOLD -> R.id.rb_point_hold
                 TapPoint.TYPE_SWIPE -> R.id.rb_point_swipe
+                TapPoint.TYPE_DOUBLE -> R.id.rb_point_double
                 else -> R.id.rb_point_tap
             }
         )
         endXInput.setText(if (point.endX >= 0) point.endX.toString() else "")
         endYInput.setText(if (point.endY >= 0) point.endY.toString() else "")
         swipeDurationInput.setText(point.swipeDurationMs.toString())
+        doubleGapInput.setText(point.doubleGapMs.toString())
         fun selectedType(): String = when (actionGroup.checkedRadioButtonId) {
             R.id.rb_point_hold -> TapPoint.TYPE_HOLD
             R.id.rb_point_swipe -> TapPoint.TYPE_SWIPE
+            R.id.rb_point_double -> TapPoint.TYPE_DOUBLE
             else -> TapPoint.TYPE_TAP
         }
         fun syncSwipeFields() {
             swipeSettings.visibility = if (selectedType() == TapPoint.TYPE_SWIPE) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+            doubleSettings.visibility = if (selectedType() == TapPoint.TYPE_DOUBLE) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -422,20 +440,26 @@ class MainActivity : AppCompatActivity() {
                 val endX = endXInput.text.toString().toIntOrNull()
                 val endY = endYInput.text.toString().toIntOrNull()
                 val swipeDuration = swipeDurationInput.text.toString().toLongOrNull()
+                val doubleGap = doubleGapInput.text.toString().toLongOrNull()
                 val swipeValid = type != TapPoint.TYPE_SWIPE || (
                     endX != null && endX >= 0 && endY != null && endY >= 0 &&
                         swipeDuration != null &&
                         swipeDuration in TapPoint.MIN_SWIPE_DURATION_MS..TapPoint.MAX_SWIPE_DURATION_MS
                     )
+                val doubleValid = type != TapPoint.TYPE_DOUBLE ||
+                    (doubleGap != null &&
+                        doubleGap in TapPoint.MIN_DOUBLE_GAP_MS..TapPoint.MAX_DOUBLE_GAP_MS)
                 val valid = delay != null && delay >= 0L &&
                     repeat != null && repeat in 1..AutoTapperConfig.MAX_POINT_REPEAT &&
                     hold != null && hold in (
                         AutoTapperConfig.MIN_HOLD_DURATION_MS..
                             AutoTapperConfig.MAX_HOLD_DURATION_MS
-                        ) && swipeValid
+                        ) && swipeValid && doubleValid
                 if (!valid) {
                     val messageRes = if (!swipeValid) {
                         R.string.point_swipe_invalid
+                    } else if (!doubleValid) {
+                        R.string.point_double_invalid
                     } else {
                         R.string.point_settings_invalid
                     }
@@ -456,6 +480,11 @@ class MainActivity : AppCompatActivity() {
                             swipeDuration!!
                         } else {
                             TapPoint.DEFAULT_SWIPE_DURATION_MS
+                        },
+                        doubleGapMs = if (type == TapPoint.TYPE_DOUBLE) {
+                            doubleGap!!
+                        } else {
+                            TapPoint.DEFAULT_DOUBLE_GAP_MS
                         }
                     )
                 )
@@ -757,6 +786,10 @@ class MainActivity : AppCompatActivity() {
                 ?: AutoTapperConfig.getDefaultHoldDuration(this),
             etDefaultPointRepeat.text.toString().toIntOrNull()
                 ?: AutoTapperConfig.getDefaultPointRepeat(this)
+        ) + "\n" + getString(
+            R.string.config_summary_double_gap,
+            etDefaultDoubleGap.text.toString().toLongOrNull()
+                ?: AutoTapperConfig.getDefaultDoubleGapMs(this)
         )
 
         tvConfigSummary.text = if (intervalInput < 100L) {

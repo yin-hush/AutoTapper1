@@ -21,6 +21,7 @@ object AutoTapperConfig {
     const val KEY_DEFAULT_POINT_REPEAT = "default_point_repeat"
     const val KEY_DEFAULT_HOLD_ACTION_MS = "default_hold_action_ms"
     const val KEY_DEFAULT_SWIPE_MS = "default_swipe_ms"
+    const val KEY_DEFAULT_DOUBLE_GAP_MS = "default_double_gap_ms"
 
     const val THEME_SYSTEM = "system"
     const val THEME_LIGHT = "light"
@@ -48,8 +49,6 @@ object AutoTapperConfig {
     const val ACTION_CLICK_STATE_CHANGED = "com.yinhush.autotapper1.action.CLICK_STATE_CHANGED"
     const val ACTION_CONTROLLER_ALPHA_CHANGED = "com.yinhush.autotapper1.action.CONTROLLER_ALPHA_CHANGED"
     const val ACTION_EDIT_POINT = "com.yinhush.autotapper1.action.EDIT_POINT"
-    const val ACTION_OVERLAY_TOUCH_PASSTHROUGH =
-        "com.yinhush.autotapper1.action.OVERLAY_TOUCH_PASSTHROUGH"
 
     const val EXTRA_TAP_X = "extra_tap_x"
     const val EXTRA_TAP_Y = "extra_tap_y"
@@ -61,7 +60,6 @@ object AutoTapperConfig {
     const val EXTRA_POINT_REPEAT_PROGRESS = "extra_point_repeat_progress"
     const val EXTRA_PENDING_ACTION = "extra_pending_action"
     const val EXTRA_POINT_INDEX = "extra_point_index"
-    const val EXTRA_TOUCH_PASSTHROUGH = "extra_touch_passthrough"
 
     const val PENDING_NONE = 0
     const val PENDING_PAUSE = 1
@@ -94,7 +92,7 @@ object AutoTapperConfig {
     fun addPoint(context: Context, x: Int, y: Int): List<TapPoint> =
         addPoint(context, x, y, TapPoint.TYPE_TAP, -1, -1, TapPoint.DEFAULT_SWIPE_DURATION_MS)
 
-    /** 新增点位；动作类型在取点时选择，长按使用固定 600ms，滑动记录起终点和持续时间。 */
+    /** 新增点位；动作类型在取点时选择，长按用 600ms，滑动记录起终点与耗时，双击用默认间隔。 */
     fun addPoint(
         context: Context,
         x: Int,
@@ -125,6 +123,11 @@ object AutoTapperConfig {
                 )
             } else {
                 getDefaultSwipeMs(context)
+            },
+            doubleGapMs = if (type == TapPoint.TYPE_DOUBLE) {
+                getDefaultDoubleGapMs(context)
+            } else {
+                TapPoint.DEFAULT_DOUBLE_GAP_MS
             }
         )
         val points = loadPoints(context) + point
@@ -247,9 +250,13 @@ object AutoTapperConfig {
         prefs(context).getLong(KEY_DEFAULT_SWIPE_MS, TapPoint.DEFAULT_SWIPE_DURATION_MS)
             .coerceIn(TapPoint.MIN_SWIPE_DURATION_MS, TapPoint.MAX_SWIPE_DURATION_MS)
 
+    fun getDefaultDoubleGapMs(context: Context): Long =
+        prefs(context).getLong(KEY_DEFAULT_DOUBLE_GAP_MS, TapPoint.DEFAULT_DOUBLE_GAP_MS)
+            .coerceIn(TapPoint.MIN_DOUBLE_GAP_MS, TapPoint.MAX_DOUBLE_GAP_MS)
+
     /**
      * 把默认参数套用到点位：只更新普通点击点位的按压时长，
-     * 长按固定 600ms、滑动按自身时长执行，均不被通用按压值覆盖。
+     * 长按、滑动、双击使用各自独立时长，不被通用按压值覆盖。
      */
     fun applyDefaultPointSettingsToAll(context: Context) {
         val hold = getDefaultHoldDuration(context)
@@ -260,6 +267,7 @@ object AutoTapperConfig {
                 when (TapPoint.normalizeType(point.actionType)) {
                     TapPoint.TYPE_HOLD -> point.copy(repeatCount = repeats)
                     TapPoint.TYPE_SWIPE -> point.copy(repeatCount = repeats)
+                    TapPoint.TYPE_DOUBLE -> point.copy(repeatCount = repeats)
                     else -> point.copy(holdDurationMs = hold, repeatCount = repeats)
                 }
             }
@@ -379,6 +387,7 @@ object AutoTapperConfig {
                     .put("endX", point.endX)
                     .put("endY", point.endY)
                     .put("swipeDurationMs", point.swipeDurationMs)
+                    .put("doubleGapMs", point.doubleGapMs)
             )
         }
     }
@@ -411,6 +420,13 @@ object AutoTapperConfig {
                         ).coerceIn(
                             TapPoint.MIN_SWIPE_DURATION_MS,
                             TapPoint.MAX_SWIPE_DURATION_MS
+                        ),
+                        doubleGapMs = obj.optLong(
+                            "doubleGapMs",
+                            TapPoint.DEFAULT_DOUBLE_GAP_MS
+                        ).coerceIn(
+                            TapPoint.MIN_DOUBLE_GAP_MS,
+                            TapPoint.MAX_DOUBLE_GAP_MS
                         )
                     )
                 )
@@ -422,22 +438,4 @@ object AutoTapperConfig {
     const val MAX_HOLD_DURATION_MS = 10_000L
     const val MAX_POINT_REPEAT = 9_999
     const val MAX_PROFILE_NAME_LENGTH = 32
-}
-
-
-/**
- * 手势穿透开关。AutoClickService 在注入手势前同步调用。
- * 只切换悬浮控制条；全屏描线层/取点层与点位标记不参与切换，
- * 避免恢复异常时把透明全屏窗口变成可触摸而挡住整个屏幕。
- */
-object OverlayTouchController {
-    @Volatile
-    var setPassthrough: ((Boolean) -> Unit)? = null
-    @Volatile
-    var passthroughActive: Boolean = false
-
-    fun apply(enabled: Boolean) {
-        passthroughActive = enabled
-        setPassthrough?.invoke(enabled)
-    }
 }

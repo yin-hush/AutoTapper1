@@ -83,6 +83,8 @@
     <string name="default_hold_help">范围：20–10000 ms。40 ms 接近普通点击；约 500 ms 起通常表现为长按，数值越大按住越久。</string>
     <string name="default_point_repeat_label">默认每点连点次数</string>
     <string name="default_point_repeat_help">范围：1–9999。1 表示每轮点一次；数值越大，切换到下一点前连续点击越多。</string>
+    <string name="default_double_gap_label">默认双击间隔</string>
+    <string name="default_double_gap_help">范围：50–500 ms，指两次按下之间的间隔；数值越小双击越快。仅作为新增双击点位的默认值。</string>
     <string name="apply_point_defaults">将点位参数应用到全部点位</string>
     <string name="point_defaults_applied">已应用点位按压时长和连点次数。</string>
     <string name="point_defaults_invalid">按压时长应为 20–10000 ms，连点次数应为 1–9999。</string>
@@ -92,6 +94,7 @@
     <string name="config_summary_repeat_finite">%1$d 轮</string>
     <string name="config_summary_invalid">请输入有效配置：基础间隔至少为 100 毫秒，随机附加延迟和轮数不能留空。</string>
     <string name="config_summary_point_defaults">点位默认：按压 %1$d ms · 连点 %2$d 次</string>
+    <string name="config_summary_double_gap">双击默认间隔：%1$d ms</string>
     <string name="interval_adjusted_note">你输入的基础间隔低于 100 毫秒，开始时会自动按 100 毫秒处理。</string>
 
     <string name="start_clicking">开始点击</string>
@@ -191,10 +194,11 @@
     <string name="overlay_setting_hold">点击按压 ms</string>
     <string name="overlay_setting_hold_action">长按 ms</string>
     <string name="overlay_setting_swipe_ms">滑动 ms</string>
+    <string name="overlay_setting_double_gap">双击间隔 ms</string>
     <string name="overlay_section_rhythm">节奏</string>
     <string name="overlay_section_actions">动作默认值 · 新增点位时套用</string>
     <string name="overlay_setting_repeat">每点连点</string>
-    <string name="overlay_settings_apply_all">点击按压与连点次数会应用到全部点位；长按与滑动时长仅作为新增点位的默认值。</string>
+    <string name="overlay_settings_apply_all">点击按压与连点次数会应用到全部点位；长按、滑动与双击时长仅作为新增点位的默认值。</string>
     <string name="overlay_settings_save_desc">保存快捷参数</string>
     <string name="overlay_settings_invalid">请检查数值：间隔 ≥ 100，随机/轮数 ≥ 0，按压 20–10000，连点 1–9999。</string>
     <string name="overlay_settings_saved">控制器参数已保存并应用。</string>
@@ -224,7 +228,10 @@
     <string name="overlay_type_tap">点击</string>
     <string name="overlay_type_hold">长按</string>
     <string name="overlay_type_swipe">滑动</string>
+    <string name="overlay_type_double">双击</string>
     <string name="overlay_pick_type_title">新增点位的动作</string>
+    <string name="overlay_pick_tap_hint">点屏幕设置点位，选完自动恢复悬浮窗</string>
+    <string name="overlay_pick_swipe_start_hint">滑动：点起点，再点终点</string>
     <string name="overlay_pick_counter_with_type">已添加 %1$d 个点位 · 当前：%2$s</string>
     <string name="overlay_pick_swipe_end_hint">滑动：再点一次设置终点</string>
     <string name="overlay_markers_hidden_toast">已隐藏点位标记，点位照常执行。</string>
@@ -237,6 +244,9 @@
     <string name="point_swipe_duration_label">滑动持续时间（毫秒）</string>
     <string name="point_swipe_hint">建议 300 ms 以上；太短可能被识别成点击。</string>
     <string name="point_swipe_invalid">请输入有效的终点坐标，以及 100–2000 ms 的持续时间。</string>
+    <string name="point_double_gap_label">双击间隔（毫秒）</string>
+    <string name="point_double_gap_help">范围：50–500 ms，指两次按下之间的间隔；数值越小双击越快。</string>
+    <string name="point_double_invalid">双击间隔应为 50–500 ms。</string>
     <string name="point_action_saved">点位动作已更新。</string>
     <string name="overlay_status_detail_desc">运行状态详情</string>
     <string name="overlay_profiles_button_desc">方案</string>

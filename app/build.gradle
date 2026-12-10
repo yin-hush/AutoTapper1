@@ -10,8 +10,8 @@ android {
         minSdk 24
         targetSdk 34
         // 每次发新版把 versionCode 加 1，否则无法覆盖安装
-        versionCode 11
-        versionName "1.5.4"
+        versionCode 12
+        versionName "1.5.5"
     }
 
     signingConfigs {

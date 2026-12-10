@@ -21,8 +21,6 @@ class AutoClickService : AccessibilityService() {
     private var isClicking = false
     private var isPaused = false
     private var gestureInFlight = false
-    private var passthroughWatchdog: Runnable? = null
-    private var activeGestureTimeoutMs = 2_000L
     private var pendingAction = AutoTapperConfig.PENDING_NONE
     private var sessionGeneration = 0
     private var roundsCompleted = 0
@@ -67,34 +65,9 @@ class AutoClickService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** 手势注入期间只让控制条穿透；任何路径结束手势都必须调用 releaseGesture()。 */
-    private fun setOverlayTouchPassthrough(enabled: Boolean) {
-        OverlayTouchController.apply(enabled)
-        if (enabled) {
-            clearPassthroughWatchdog()
-            val watchdog = Runnable {
-                // 回调丢失/被系统打断时，兜底恢复控制条，避免用户再也点不到停止按钮。
-                if (gestureInFlight) {
-                    finishStop(showToast = false, message = null)
-                } else {
-                    setOverlayTouchPassthrough(false)
-                }
-            }
-            passthroughWatchdog = watchdog
-            handler.postDelayed(watchdog, activeGestureTimeoutMs)
-        } else {
-            clearPassthroughWatchdog()
-        }
-    }
-
-    private fun clearPassthroughWatchdog() {
-        passthroughWatchdog?.let { handler.removeCallbacks(it) }
-        passthroughWatchdog = null
-    }
-
+    /** 手势结束；触碰悬浮窗即停由 OverlayService 在触摸层直接处理。 */
     private fun releaseGesture() {
         gestureInFlight = false
-        setOverlayTouchPassthrough(false)
     }
 
     private fun performClick() {
@@ -116,28 +89,51 @@ class AutoClickService : AccessibilityService() {
         broadcastClickState()
         val generation = sessionGeneration
 
-        // 点击 / 长按：同一点按下并保持 holdDurationMs；滑动：起点到终点的路径 + 持续时间。
-        val isSwipe = point.actionType == TapPoint.TYPE_SWIPE &&
-            point.endX >= 0 && point.endY >= 0
-        val path = Path().apply {
-            moveTo(point.x.toFloat(), point.y.toFloat())
-            if (isSwipe) lineTo(point.endX.toFloat(), point.endY.toFloat())
-        }
-        val duration = if (isSwipe) {
-            point.swipeDurationMs.coerceIn(
-                TapPoint.MIN_SWIPE_DURATION_MS,
-                TapPoint.MAX_SWIPE_DURATION_MS
+        // 点击 / 长按：同一点按下并保持 holdDurationMs；滑动：从起点到终点，duration 即滑动耗时；
+        // 双击：同一坐标两次 40ms 按压，第二次相对第一次的起始时间隔 doubleGapMs。
+        val type = TapPoint.normalizeType(point.actionType)
+        val builder = GestureDescription.Builder()
+        if (type == TapPoint.TYPE_DOUBLE) {
+            val gap = point.doubleGapMs.coerceIn(
+                TapPoint.MIN_DOUBLE_GAP_MS,
+                TapPoint.MAX_DOUBLE_GAP_MS
+            )
+            val firstPath = Path().apply { moveTo(point.x.toFloat(), point.y.toFloat()) }
+            val secondPath = Path().apply { moveTo(point.x.toFloat(), point.y.toFloat()) }
+            builder.addStroke(
+                GestureDescription.StrokeDescription(
+                    firstPath,
+                    0L,
+                    TapPoint.DOUBLE_TAP_DURATION_MS
+                )
+            )
+            builder.addStroke(
+                GestureDescription.StrokeDescription(
+                    secondPath,
+                    gap,
+                    TapPoint.DOUBLE_TAP_DURATION_MS
+                )
             )
         } else {
-            point.holdDurationMs.coerceAtLeast(TapPoint.DEFAULT_HOLD_DURATION_MS)
+            val isSwipe = type == TapPoint.TYPE_SWIPE &&
+                point.endX >= 0 && point.endY >= 0
+            val path = Path().apply {
+                moveTo(point.x.toFloat(), point.y.toFloat())
+                if (isSwipe) lineTo(point.endX.toFloat(), point.endY.toFloat())
+            }
+            val duration = if (isSwipe) {
+                point.swipeDurationMs.coerceIn(
+                    TapPoint.MIN_SWIPE_DURATION_MS,
+                    TapPoint.MAX_SWIPE_DURATION_MS
+                )
+            } else {
+                point.holdDurationMs.coerceAtLeast(TapPoint.DEFAULT_HOLD_DURATION_MS)
+            }
+            builder.addStroke(GestureDescription.StrokeDescription(path, 0L, duration))
         }
-        activeGestureTimeoutMs = duration + 2_000L
-        val gesture: GestureDescription = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, duration))
-            .build()
+        val gesture: GestureDescription = builder.build()
 
         gestureInFlight = true
-        setOverlayTouchPassthrough(true)
         val dispatched: Boolean = try {
             dispatchGesture(
                 gesture,

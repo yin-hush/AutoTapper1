@@ -83,6 +83,8 @@
     <string name="default_hold_help">Range: 20–10000 ms. About 40 ms is a tap; around 500+ ms usually acts as a long press. Larger values hold longer.</string>
     <string name="default_point_repeat_label">Default taps per point</string>
     <string name="default_point_repeat_help">Range: 1–9999. 1 taps once per round; larger values tap repeatedly before moving to the next point.</string>
+    <string name="default_double_gap_label">Default double-tap gap</string>
+    <string name="default_double_gap_help">Range: 50–500 ms between the two presses. Smaller values double-tap faster. Used only for new double-tap points.</string>
     <string name="apply_point_defaults">Apply point settings to all points</string>
     <string name="point_defaults_applied">Point press duration and tap count applied.</string>
     <string name="point_defaults_invalid">Press duration must be 20–10000 ms and taps must be 1–9999.</string>
@@ -92,6 +94,7 @@
     <string name="config_summary_repeat_finite">%1$d rounds</string>
     <string name="config_summary_invalid">Enter valid settings. The base interval must be at least 100 ms, and the random delay and rounds cannot be empty.</string>
     <string name="config_summary_point_defaults">Point defaults: hold %1$d ms · taps %2$d</string>
+    <string name="config_summary_double_gap">Double-tap gap: %1$d ms</string>
     <string name="interval_adjusted_note">The base interval is below 100 ms and will be adjusted to 100 ms when tapping starts.</string>
 
     <string name="start_clicking">Start Tapping</string>
@@ -191,10 +194,11 @@
     <string name="overlay_setting_hold">Tap hold ms</string>
     <string name="overlay_setting_hold_action">Long press ms</string>
     <string name="overlay_setting_swipe_ms">Swipe ms</string>
+    <string name="overlay_setting_double_gap">Double gap ms</string>
     <string name="overlay_section_rhythm">Rhythm</string>
     <string name="overlay_section_actions">Action defaults · for new points</string>
     <string name="overlay_setting_repeat">Taps per point</string>
-    <string name="overlay_settings_apply_all">Tap hold and tap count apply to all points. Long press and swipe durations are defaults for new points only.</string>
+    <string name="overlay_settings_apply_all">Tap hold and tap count apply to all points. Long press, swipe and double-tap durations are defaults for new points only.</string>
     <string name="overlay_settings_save_desc">Save quick settings</string>
     <string name="overlay_settings_invalid">Check the values: interval ≥ 100, random/rounds ≥ 0, hold 20–10000, taps 1–9999.</string>
     <string name="overlay_settings_saved">Controller settings saved and applied.</string>
@@ -224,7 +228,10 @@
     <string name="overlay_type_tap">Tap</string>
     <string name="overlay_type_hold">Long press</string>
     <string name="overlay_type_swipe">Swipe</string>
+    <string name="overlay_type_double">Double tap</string>
     <string name="overlay_pick_type_title">Action for new points</string>
+    <string name="overlay_pick_tap_hint">Tap the screen to place a point; the controller returns automatically</string>
+    <string name="overlay_pick_swipe_start_hint">Swipe: tap the start, then the end</string>
     <string name="overlay_pick_counter_with_type">%1$d points · adding %2$s</string>
     <string name="overlay_pick_swipe_end_hint">Swipe: tap the end point</string>
     <string name="overlay_markers_hidden_toast">Markers hidden; points still run.</string>
@@ -237,6 +244,9 @@
     <string name="point_swipe_duration_label">Swipe duration (ms)</string>
     <string name="point_swipe_hint">300 ms or more is recommended. Too short may be treated as a tap.</string>
     <string name="point_swipe_invalid">Enter valid end coordinates and a duration from 100 to 2000 ms.</string>
+    <string name="point_double_gap_label">Double-tap gap (ms)</string>
+    <string name="point_double_gap_help">Range: 50–500 ms between the two presses. Smaller values double-tap faster.</string>
+    <string name="point_double_invalid">Double-tap gap must be 50–500 ms.</string>
     <string name="point_action_saved">Point action updated.</string>
     <string name="overlay_status_detail_desc">Status details</string>
     <string name="overlay_profiles_button_desc">Saved profiles</string>

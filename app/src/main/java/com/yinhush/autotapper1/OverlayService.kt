@@ -56,12 +56,9 @@ class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
 
     private var controlHostView: FrameLayout? = null
-    private var collapsedHandleView: ImageView? = null
     private var controllerView: View? = null
     private var controllerBarView: LinearLayout? = null
-    // 手势穿透只作用于控制条；全屏辅助层绝不参与，避免恢复失败时锁死整屏。
-    private var overlayPassthroughApplied = false
-    private var controlHostOriginalTouchable = true
+    private var collapsedPlayButtonView: ImageView? = null
     private var playButtonView: ImageView? = null
     private var addButtonView: ImageView? = null
     private var clearButtonView: ImageView? = null
@@ -89,6 +86,8 @@ class OverlayService : Service() {
     private var markersHidden = false
     private var expandedPointIndex = -1
     private var pickerActionType = TapPoint.TYPE_TAP
+    /** 点了加号、正在选动作类型；选完即隐藏控制器进入取点。 */
+    private var awaitingPickType = false
     private var pendingSwipeStart: Pair<Int, Int>? = null
     // 用户手动放下/拖动悬浮窗的位置锚点；脚本与内容变化都不改它
     private var userAnchorX = -1
@@ -213,6 +212,14 @@ class OverlayService : Service() {
         override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // 脚本运行期间碰到悬浮窗任意部分就停止，从根本上避免误触下层应用。
+                    // 拦截 DOWN 后子按钮不会再收到点击，因此点任何按钮的效果都是停止。
+                    if (sessionActive()) {
+                        sendBroadcast(
+                            Intent(AutoTapperConfig.ACTION_STOP_CLICKING).setPackage(packageName)
+                        )
+                        return true
+                    }
                     dragBegin(event.rawX, event.rawY)
                     // 落点在输入框内时不接管拖动，保证设置面板里的数字可以正常选择和编辑
                     ignoreDrag = touchesTextInput(this, event.x.toInt(), event.y.toInt())
@@ -288,15 +295,6 @@ class OverlayService : Service() {
                 AutoTapperConfig.ACTION_CONTROLLER_ALPHA_CHANGED -> {
                     refreshControllerAlpha()
                 }
-
-                AutoTapperConfig.ACTION_OVERLAY_TOUCH_PASSTHROUGH -> {
-                    setOverlayTouchPassthrough(
-                        intent.getBooleanExtra(
-                            AutoTapperConfig.EXTRA_TOUCH_PASSTHROUGH,
-                            false
-                        )
-                    )
-                }
             }
         }
     }
@@ -309,9 +307,6 @@ class OverlayService : Service() {
         applyThemePreference()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         controllerAlpha = AutoTapperConfig.getControllerAlpha(this)
-        OverlayTouchController.setPassthrough = { enabled ->
-            setOverlayTouchPassthrough(enabled)
-        }
         barMoreExpanded = AutoTapperConfig.getOverlayMoreExpanded(this)
         markersHidden = AutoTapperConfig.areMarkersHidden(this)
         registerServiceReceiver()
@@ -370,7 +365,6 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         snapAnimator?.cancel()
-        setOverlayTouchPassthrough(false)
         stopClickingIfNeeded()
         dismissPickerOverlay()
         hideMarkers()
@@ -384,8 +378,6 @@ class OverlayService : Service() {
         pickerView = null
         pickerActive = false
         clearControllerRefs()
-        OverlayTouchController.setPassthrough = null
-        OverlayTouchController.passthroughActive = false
         runCatching { unregisterReceiver(serviceReceiver) }
         super.onDestroy()
     }
@@ -420,7 +412,6 @@ class OverlayService : Service() {
         statusCapsuleVisible = false
         controllerView = null
         controllerBarView = null
-        collapsedHandleView = null
         playButtonView = null
         addButtonView = null
         clearButtonView = null
@@ -441,7 +432,6 @@ class OverlayService : Service() {
             addAction(AutoTapperConfig.ACTION_CLICK_STATE_CHANGED)
             addAction(AutoTapperConfig.ACTION_POINT_SELECTED)
             addAction(AutoTapperConfig.ACTION_CONTROLLER_ALPHA_CHANGED)
-            addAction(AutoTapperConfig.ACTION_OVERLAY_TOUCH_PASSTHROUGH)
         }
         ContextCompat.registerReceiver(
             this,
@@ -555,6 +545,7 @@ class OverlayService : Service() {
         floatY = y
 
         val host = ensureControlHost(x, y)
+        host.visibility = View.VISIBLE
         host.animate().cancel()
         host.clearAnimation()
         val view = buildControllerView(collapsed = true)
@@ -592,6 +583,7 @@ class OverlayService : Service() {
         collapsedAnchorY = y
 
         val host = ensureControlHost(x, y)
+        host.visibility = View.VISIBLE
         host.animate().cancel()
         host.clearAnimation()
         val view = buildControllerView(collapsed = false)
@@ -618,10 +610,8 @@ class OverlayService : Service() {
             clipChildren = false
             clipToPadding = false
             val params = floatLayoutParams(x, y)
-            if (overlayPassthroughApplied) {
-                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            }
             windowManager.addView(this, params)
+            visibility = View.VISIBLE
             controlHostView = this
         }
     }
@@ -748,35 +738,68 @@ class OverlayService : Service() {
 
         val anchor: View
         if (collapsed) {
-            anchor = ImageView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
-                scaleType = ImageView.ScaleType.CENTER
-                setPadding(dp(12), dp(12), dp(12), dp(12))
-                setImageResource(R.drawable.ic_floating_handle)
-                setColorFilter(color(R.color.primary))
-                background = ContextCompat.getDrawable(
-                    this@OverlayService,
-                    R.drawable.bg_floating_handle
-                )
-                setOnClickListener { clicked ->
-                    clicked.post {
-                        if (collapsedHandleView === clicked) showExpandedController()
-                    }
-                }
-                elevation = 8f
-            }
-            collapsedHandleView = anchor as ImageView
-        } else {
-            val bar = LinearLayout(this).apply {
-                controllerBarView = this
-                layoutParams = LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT)
+            // 精简模式：透明底，仅「开始/停止」在上、「＋」在下两个按钮。
+            val compact = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
+                background = null
+            }
+            val play = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(9), dp(9), dp(9), dp(9))
+                setImageResource(
+                    if (isClicking) R.drawable.ic_overlay_pause else R.drawable.ic_overlay_play
+                )
+                setColorFilter(color(R.color.on_primary))
                 background = ContextCompat.getDrawable(
                     this@OverlayService,
-                    R.drawable.bg_overlay_bar
+                    R.drawable.bg_overlay_primary_button
                 )
-                setPadding(0, dp(6), 0, dp(6))
+                setOnClickListener {
+                    if (!sessionActive()) toggleClicking()
+                }
+                TooltipCompat.setTooltipText(this, getString(R.string.overlay_play_button_desc))
+                elevation = 8f
+            }
+            collapsedPlayButtonView = play
+            val add = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                    topMargin = dp(6)
+                }
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(9), dp(9), dp(9), dp(9))
+                setImageResource(R.drawable.ic_overlay_add)
+                setColorFilter(color(R.color.primary))
+                background = roundedDrawable(
+                    fillColor = android.graphics.Color.TRANSPARENT,
+                    strokeColor = color(R.color.primary),
+                    radiusDp = 20f,
+                    shape = GradientDrawable.OVAL
+                )
+                setOnClickListener {
+                    if (!sessionActive()) {
+                        awaitingPickType = true
+                        showExpandedController()
+                    }
+                }
+                TooltipCompat.setTooltipText(this, getString(R.string.overlay_add_button_desc))
+                elevation = 8f
+            }
+            compact.addView(play)
+            compact.addView(add)
+            anchor = compact
+            } else {
+            val bar = LinearLayout(this).apply {
+                controllerBarView = this
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(48),
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = null
+                setPadding(0, dp(4), 0, dp(4))
                 elevation = resources.getDimension(R.dimen.overlay_elevation)
             }
 
@@ -811,18 +834,17 @@ class OverlayService : Service() {
                 bar.addView(doneButton)
                 bar.addView(cancelButton)
                 bar.addView(collapseButton)
-                sideColumn.addView(buildPickerTypePanel())
             } else {
                 val addButton = buildActionButton(
                     iconRes = R.drawable.ic_overlay_add,
                     contentDescriptionRes = R.string.overlay_add_button_desc
                 ).apply {
                     setOnClickListener {
-                        if (!isClicking && !isPaused &&
-                            pendingAction == AutoTapperConfig.PENDING_NONE
-                        ) {
+                        if (!sessionActive()) {
                             if (settingsExpanded) toggleSettingsPanel()
-                            showPickerOverlay()
+                            // 先选动作类型，选完立即隐藏控制器进入取点
+                            awaitingPickType = true
+                            rebuildExpandedControllerOnTop()
                         }
                     }
                 }
@@ -940,6 +962,9 @@ class OverlayService : Service() {
                 settingsPanel.visibility = if (settingsExpanded) View.VISIBLE else View.GONE
                 settingsPanelView = settingsPanel
                 sideColumn.addView(settingsPanel)
+                if (awaitingPickType) {
+                    sideColumn.addView(buildPickerTypePanel())
+                }
             }
             anchor = bar
         }
@@ -1047,10 +1072,10 @@ class OverlayService : Service() {
         primary: Boolean = false
     ) =
         ImageView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             adjustViewBounds = true
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
             setImageResource(iconRes)
             setColorFilter(color(if (primary) R.color.on_primary else R.color.text_primary))
             this.contentDescription = getString(contentDescriptionRes)
@@ -1087,6 +1112,10 @@ class OverlayService : Service() {
         val swipeMs = buildSettingField(
             R.string.overlay_setting_swipe_ms,
             AutoTapperConfig.getDefaultSwipeMs(this).toString()
+        )
+        val doubleGap = buildSettingField(
+            R.string.overlay_setting_double_gap,
+            AutoTapperConfig.getDefaultDoubleGapMs(this).toString()
         )
         val pointRepeat = buildSettingField(
             R.string.overlay_setting_repeat,
@@ -1126,7 +1155,7 @@ class OverlayService : Service() {
         panel.addView(buildSettingRow(rounds.first, pointRepeat.first))
         sectionTitle(R.string.overlay_section_actions)
         panel.addView(buildSettingRow(tapHold.first, holdAction.first))
-        panel.addView(buildSettingRow(swipeMs.first, null))
+        panel.addView(buildSettingRow(swipeMs.first, doubleGap.first))
         panel.addView(TextView(this).apply {
             text = getString(R.string.overlay_settings_apply_all)
             setTextColor(color(R.color.text_secondary))
@@ -1150,7 +1179,8 @@ class OverlayService : Service() {
                             tapHold.second,
                             pointRepeat.second,
                             holdAction.second,
-                            swipeMs.second
+                            swipeMs.second,
+                            doubleGap.second
                         )
                     }
                 }
@@ -1234,7 +1264,8 @@ class OverlayService : Service() {
         holdInput: EditText,
         pointRepeatInput: EditText,
         holdActionInput: EditText,
-        swipeInput: EditText
+        swipeInput: EditText,
+        doubleGapInput: EditText
     ) {
         val interval = intervalInput.text.toString().toLongOrNull()
         val random = randomInput.text.toString().toLongOrNull()
@@ -1243,6 +1274,7 @@ class OverlayService : Service() {
         val repeats = pointRepeatInput.text.toString().toIntOrNull()
         val holdAction = holdActionInput.text.toString().toLongOrNull()
         val swipeMs = swipeInput.text.toString().toLongOrNull()
+        val doubleGap = doubleGapInput.text.toString().toLongOrNull()
         val valid = interval != null && interval >= 100L &&
             random != null && random >= 0L && rounds != null && rounds >= 0 &&
             hold != null && hold in AutoTapperConfig.MIN_HOLD_DURATION_MS..
@@ -1251,7 +1283,8 @@ class OverlayService : Service() {
             holdAction != null && holdAction in AutoTapperConfig.MIN_HOLD_DURATION_MS..
             AutoTapperConfig.MAX_HOLD_DURATION_MS &&
             swipeMs != null && swipeMs in TapPoint.MIN_SWIPE_DURATION_MS..
-            TapPoint.MAX_SWIPE_DURATION_MS
+            TapPoint.MAX_SWIPE_DURATION_MS && doubleGap != null &&
+            doubleGap in TapPoint.MIN_DOUBLE_GAP_MS..TapPoint.MAX_DOUBLE_GAP_MS
         if (!valid) {
             Toast.makeText(this, R.string.overlay_settings_invalid, Toast.LENGTH_LONG).show()
             return
@@ -1261,6 +1294,7 @@ class OverlayService : Service() {
         AutoTapperConfig.prefs(this).edit()
             .putLong(AutoTapperConfig.KEY_DEFAULT_HOLD_ACTION_MS, holdAction!!)
             .putLong(AutoTapperConfig.KEY_DEFAULT_SWIPE_MS, swipeMs!!)
+            .putLong(AutoTapperConfig.KEY_DEFAULT_DOUBLE_GAP_MS, doubleGap!!)
             .apply()
         AutoTapperConfig.applyDefaultPointSettingsToAll(this)
         broadcastPointsChanged()
@@ -1300,38 +1334,6 @@ class OverlayService : Service() {
         }
     }
 
-    /**
-     * 只在单次手势注入期间让“控制条”这一个窗口穿透。
-     *
-     * 1.5.3 的问题是同时切换全屏描线层/取点层，并且恢复函数不是幂等的：
-     * 手势取消、重复停止等路径会二次恢复，把原本不可触摸的全屏窗口恢复成可触摸，
-     * 于是整个屏幕被透明悬浮层挡住。这里改为只切换控制条，并用显式布尔量保证
-     * 重复 enable/disable 不会再次改写窗口标志。
-     */
-    private fun setOverlayTouchPassthrough(enabled: Boolean) {
-        val host = controlHostView
-        if (host == null) {
-            overlayPassthroughApplied = false
-            return
-        }
-        if (enabled == overlayPassthroughApplied) return
-        val params = host.layoutParams as? WindowManager.LayoutParams ?: return
-        if (enabled) {
-            controlHostOriginalTouchable =
-                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0
-            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            overlayPassthroughApplied = true
-        } else {
-            params.flags = if (controlHostOriginalTouchable) {
-                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            } else {
-                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            }
-            overlayPassthroughApplied = false
-        }
-        runCatching { windowManager.updateViewLayout(host, params) }
-    }
-
     private fun setControllerFocusable(focusable: Boolean) {
         val view = controlHostView ?: return
         val params = view.layoutParams as? WindowManager.LayoutParams ?: return
@@ -1358,6 +1360,7 @@ class OverlayService : Service() {
         settingsExpanded = false
         pickerActive = true
         pendingSwipeStart = null
+        awaitingPickType = false
         val view = ensurePickerLayer()
         view.visibility = View.VISIBLE
         val params = view.layoutParams as? WindowManager.LayoutParams
@@ -1365,7 +1368,8 @@ class OverlayService : Service() {
             params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
             runCatching { windowManager.updateViewLayout(view, params) }
         }
-        rebuildExpandedControllerOnTop()
+        // 选完类型就隐藏整个控制条，取点区域完全不被遮挡
+        controlHostView?.visibility = View.GONE
         refreshMarkers()
     }
 
@@ -1388,6 +1392,9 @@ class OverlayService : Service() {
 
     private fun dismissPickerOverlay() {
         pickerActive = false
+        awaitingPickType = false
+        pendingSwipeStart = null
+        controlHostView?.visibility = View.VISIBLE
         val view = pickerView ?: return
         view.visibility = View.GONE
         val params = view.layoutParams as? WindowManager.LayoutParams ?: return
@@ -1431,8 +1438,9 @@ class OverlayService : Service() {
             )
         }
         broadcastPointsChanged(x, y)
-        refreshControllerState()
         refreshMarkers()
+        // 一次只取一个点（滑动由起点+终点组成），完成后立即恢复悬浮窗
+        finishPicking()
     }
 
     private fun finishPicking() {
@@ -1563,11 +1571,12 @@ class OverlayService : Service() {
         val sessionActive = isClicking || isPaused ||
             pendingAction != AutoTapperConfig.PENDING_NONE
 
-        collapsedHandleView?.apply {
-            background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_floating_handle)
-            setColorFilter(color(R.color.primary))
-            scaleX = if (isClicking) 1.08f else 1f
-            scaleY = if (isClicking) 1.08f else 1f
+        collapsedPlayButtonView?.apply {
+            setImageResource(
+                if (isClicking) R.drawable.ic_overlay_pause else R.drawable.ic_overlay_play
+            )
+            isEnabled = !sessionActive
+            alpha = if (isEnabled) 1f else 0.5f
         }
 
         playButtonView?.apply {
@@ -1621,10 +1630,7 @@ class OverlayService : Service() {
             )
             TooltipCompat.setTooltipText(this, contentDescription)
         }
-        controllerBarView?.background = ContextCompat.getDrawable(
-            this,
-            if (isClicking) R.drawable.bg_overlay_bar_running else R.drawable.bg_overlay_bar
-        )
+        controllerBarView?.background = null
         refreshStatusCapsule(sessionActive)
     }
 
@@ -1891,6 +1897,7 @@ class OverlayService : Service() {
         when (TapPoint.normalizeType(type)) {
             TapPoint.TYPE_HOLD -> R.string.overlay_type_hold
             TapPoint.TYPE_SWIPE -> R.string.overlay_type_swipe
+            TapPoint.TYPE_DOUBLE -> R.string.overlay_type_double
             else -> R.string.overlay_type_tap
         }
     )
@@ -1922,7 +1929,8 @@ class OverlayService : Service() {
         listOf(
             TapPoint.TYPE_TAP to R.string.overlay_type_tap,
             TapPoint.TYPE_HOLD to R.string.overlay_type_hold,
-            TapPoint.TYPE_SWIPE to R.string.overlay_type_swipe
+            TapPoint.TYPE_SWIPE to R.string.overlay_type_swipe,
+            TapPoint.TYPE_DOUBLE to R.string.overlay_type_double
         ).forEach { (type, labelRes) ->
             val selected = type == pickerActionType
             panel.addView(TextView(this).apply {
@@ -1944,8 +1952,17 @@ class OverlayService : Service() {
                     if (sessionActive()) return@setOnClickListener
                     pickerActionType = type
                     pendingSwipeStart = null
-                    rebuildExpandedControllerOnTop()
-                    refreshControllerState()
+                    // 选完类型立刻隐藏控制条，进入取点模式
+                    showPickerOverlay()
+                    Toast.makeText(
+                        this@OverlayService,
+                        if (type == TapPoint.TYPE_SWIPE) {
+                            R.string.overlay_pick_swipe_start_hint
+                        } else {
+                            R.string.overlay_pick_tap_hint
+                        },
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             })
         }
@@ -2006,6 +2023,7 @@ class OverlayService : Service() {
         point.actionType == TapPoint.TYPE_SWIPE && isEnd -> R.drawable.ic_point_swipe_end
         point.actionType == TapPoint.TYPE_SWIPE -> R.drawable.ic_point_swipe_start
         point.actionType == TapPoint.TYPE_HOLD -> R.drawable.ic_point_hold
+        point.actionType == TapPoint.TYPE_DOUBLE -> R.drawable.ic_point_double
         else -> R.drawable.ic_point_tap
     }
 
@@ -2075,6 +2093,8 @@ class OverlayService : Service() {
         val endXInput = view.findViewById<EditText>(R.id.et_point_end_x)
         val endYInput = view.findViewById<EditText>(R.id.et_point_end_y)
         val swipeDurationInput = view.findViewById<EditText>(R.id.et_point_swipe_duration)
+        val doubleSettings = view.findViewById<View>(R.id.group_double_settings)
+        val doubleGapInput = view.findViewById<EditText>(R.id.et_point_double_gap)
 
         delayInput.setText(point.delayMs.toString())
         repeatInput.setText(point.repeatCount.toString())
@@ -2083,19 +2103,27 @@ class OverlayService : Service() {
             when (TapPoint.normalizeType(point.actionType)) {
                 TapPoint.TYPE_HOLD -> R.id.rb_point_hold
                 TapPoint.TYPE_SWIPE -> R.id.rb_point_swipe
+                TapPoint.TYPE_DOUBLE -> R.id.rb_point_double
                 else -> R.id.rb_point_tap
             }
         )
         endXInput.setText(if (point.endX >= 0) point.endX.toString() else "")
         endYInput.setText(if (point.endY >= 0) point.endY.toString() else "")
         swipeDurationInput.setText(point.swipeDurationMs.toString())
+        doubleGapInput.setText(point.doubleGapMs.toString())
         fun selectedType(): String = when (actionGroup.checkedRadioButtonId) {
             R.id.rb_point_hold -> TapPoint.TYPE_HOLD
             R.id.rb_point_swipe -> TapPoint.TYPE_SWIPE
+            R.id.rb_point_double -> TapPoint.TYPE_DOUBLE
             else -> TapPoint.TYPE_TAP
         }
         fun syncSwipeFields() {
             swipeSettings.visibility = if (selectedType() == TapPoint.TYPE_SWIPE) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+            doubleSettings.visibility = if (selectedType() == TapPoint.TYPE_DOUBLE) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -2119,20 +2147,26 @@ class OverlayService : Service() {
                 val endX = endXInput.text.toString().toIntOrNull()
                 val endY = endYInput.text.toString().toIntOrNull()
                 val swipeDuration = swipeDurationInput.text.toString().toLongOrNull()
+                val doubleGap = doubleGapInput.text.toString().toLongOrNull()
                 val swipeValid = type != TapPoint.TYPE_SWIPE || (
                     endX != null && endX >= 0 && endY != null && endY >= 0 &&
                         swipeDuration != null &&
                         swipeDuration in TapPoint.MIN_SWIPE_DURATION_MS..TapPoint.MAX_SWIPE_DURATION_MS
                     )
+                val doubleValid = type != TapPoint.TYPE_DOUBLE ||
+                    (doubleGap != null &&
+                        doubleGap in TapPoint.MIN_DOUBLE_GAP_MS..TapPoint.MAX_DOUBLE_GAP_MS)
                 val valid = delay != null && delay >= 0L &&
                     repeat != null && repeat in 1..AutoTapperConfig.MAX_POINT_REPEAT &&
                     hold != null && hold in (
                         AutoTapperConfig.MIN_HOLD_DURATION_MS..
                             AutoTapperConfig.MAX_HOLD_DURATION_MS
-                        ) && swipeValid
+                        ) && swipeValid && doubleValid
                 if (!valid) {
                     val messageRes = if (!swipeValid) {
                         R.string.point_swipe_invalid
+                    } else if (!doubleValid) {
+                        R.string.point_double_invalid
                     } else {
                         R.string.point_settings_invalid
                     }
@@ -2153,6 +2187,11 @@ class OverlayService : Service() {
                             swipeDuration!!
                         } else {
                             TapPoint.DEFAULT_SWIPE_DURATION_MS
+                        },
+                        doubleGapMs = if (type == TapPoint.TYPE_DOUBLE) {
+                            doubleGap!!
+                        } else {
+                            TapPoint.DEFAULT_DOUBLE_GAP_MS
                         }
                     )
                 )

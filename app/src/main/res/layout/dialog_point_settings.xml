@@ -19,7 +19,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:orientation="horizontal">
+        android:orientation="vertical">
 
         <RadioButton
             android:id="@+id/rb_point_tap"
@@ -38,6 +38,12 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/overlay_type_swipe" />
+
+        <RadioButton
+            android:id="@+id/rb_point_double"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/overlay_type_double" />
     </RadioGroup>
 
     <com.google.android.material.textfield.TextInputLayout
@@ -140,6 +146,31 @@
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/et_point_swipe_duration"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:inputType="number"
+                android:maxLines="1"
+                android:textColor="@color/text_primary" />
+        </com.google.android.material.textfield.TextInputLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/group_double_settings"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <com.google.android.material.textfield.TextInputLayout
+            style="@style/Input.AutoTapper.Outlined"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="@string/point_double_gap_label"
+            app:helperText="@string/point_double_gap_help">
+
+            <com.google.android.material.textfield.TextInputEditText
+                android:id="@+id/et_point_double_gap"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:inputType="number"
