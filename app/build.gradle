@@ -1,0 +1,56 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace 'com.yinhush.autotapper1'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.yinhush.autotapper1"
+        minSdk 24
+        targetSdk 34
+        // 每次发新版把 versionCode 加 1，否则无法覆盖安装
+        versionCode 6
+        versionName "1.4.0"
+    }
+
+    signingConfigs {
+        debug {
+            storeFile file('autotapper1.keystore')
+            storePassword 'autotapper12026'
+            keyAlias 'autotapper1'
+            keyPassword 'autotapper12026'
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core-ktx:1.13.1'
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'com.google.android.material:material:1.12.0'
+}

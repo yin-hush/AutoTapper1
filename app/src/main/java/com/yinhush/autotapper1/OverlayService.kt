@@ -1,0 +1,1941 @@
+package com.yinhush.autotapper1
+
+import android.animation.Animator
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.IBinder
+import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
+import android.view.ContextThemeWrapper
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.InputMethodManager
+import android.widget.ImageView
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import androidx.core.os.LocaleListCompat
+import androidx.appcompat.widget.TooltipCompat
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatDelegate
+import kotlin.math.abs
+
+class OverlayService : Service() {
+
+    private lateinit var windowManager: WindowManager
+
+    private var controlHostView: FrameLayout? = null
+    private var collapsedHandleView: ImageView? = null
+    private var controllerView: View? = null
+    private var playButtonView: ImageView? = null
+    private var addButtonView: ImageView? = null
+    private var clearButtonView: ImageView? = null
+    private var stopButtonView: ImageView? = null
+    private var settingsButtonView: ImageView? = null
+    private var settingsPanelView: View? = null
+    private var foldButtonView: ImageView? = null
+    private var profilesButtonView: ImageView? = null
+    private var saveProfileButtonView: ImageView? = null
+    private var statusWrapView: View? = null
+    private var statusDotView: View? = null
+    private var statusTextView: TextView? = null
+    private var statusDetailView: TextView? = null
+    private var statusDotAnimator: ObjectAnimator? = null
+    private var statusDotPulsing = false
+    private var statusDetailExpanded = false
+    private var statusCapsuleVisible = false
+    private var barMoreExpanded = false
+    private var pickerView: View? = null
+    private var pickerActive = false
+    private val pointMarkers: MutableList<View> = mutableListOf()
+    private val markerAnimators: MutableMap<View, ObjectAnimator> = mutableMapOf()
+
+    private var isControllerExpanded = false
+    private var isClicking = false
+    private var isPaused = false
+    private var currentPointIndex = -1
+    private var roundsCompleted = 0
+    private var pointRepeatProgress = 0
+    private var pendingAction = AutoTapperConfig.PENDING_NONE
+    private var sessionStartCount = 0
+
+    // 悬浮组件当前锚点位置（屏幕坐标，重力 TOP|START），拖动后随之更新
+    private var floatX = -1
+    private var floatY = -1
+
+    // 收起状态下悬浮球应处的位置。展开后如未拖动控制器，收起时回到此位置。
+    private var collapsedAnchorY = -1
+    private var dockOnRight = true
+    private var snapAnimator: ValueAnimator? = null
+    private var settingsExpanded = false
+
+    // 控制器透明度（0.3 ~ 1.0）
+    private var controllerAlpha = 0.9f
+
+    private var dragDownRawX = 0f
+    private var dragDownRawY = 0f
+    private var dragStartX = 0
+    private var dragStartY = 0
+    private var dragActive = false
+    private var ignoreDrag = false
+
+    private val touchSlop: Int
+        get() = ViewConfiguration.get(this).scaledTouchSlop
+
+    private val dragTouchListener = View.OnTouchListener { _, event ->
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dragBegin(event.rawX, event.rawY)
+                true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                dragUpdate(event.rawX, event.rawY)
+                true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                dragFinish()
+                true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                dragFinish()
+                true
+            }
+
+            else -> true
+        }
+    }
+
+    private fun dragBegin(rawX: Float, rawY: Float) {
+        snapAnimator?.cancel()
+        dragDownRawX = rawX
+        dragDownRawY = rawY
+        dragStartX = floatX.coerceAtLeast(0)
+        dragStartY = floatY.coerceAtLeast(0)
+        dragActive = false
+    }
+
+    private fun dragUpdate(rawX: Float, rawY: Float) {
+        val dx = (rawX - dragDownRawX).toInt()
+        val dy = (rawY - dragDownRawY).toInt()
+        if (!dragActive && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+            dragActive = true
+        }
+        if (!dragActive) return
+
+        val windowView = controlHostView ?: return
+        val params = windowView.layoutParams as WindowManager.LayoutParams
+        params.x = (dragStartX + dx).coerceIn(
+            0,
+            maxOf(0, screenWidth - windowView.width)
+        )
+        params.y = (dragStartY + dy).coerceIn(
+            0,
+            maxOf(0, screenHeight - windowView.height)
+        )
+        windowManager.updateViewLayout(windowView, params)
+        floatX = params.x
+        floatY = params.y
+        collapsedAnchorY = params.y
+    }
+
+    private fun dragFinish() {
+        if (dragActive) {
+            controlHostView?.let { snapToNearestEdge(it, animate = true) }
+        }
+        dragActive = false
+    }
+
+    /**
+     * 悬浮控制器根布局。手指在任意按钮上滑动超过触摸阈值即视为拖动整个悬浮窗，
+     * 否则事件仍交给按钮本身处理点击，因此竖直条整体可拖动。
+     */
+    private inner class DragAwareLinearLayout(context: Context) : LinearLayout(context) {
+
+        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragBegin(event.rawX, event.rawY)
+                    // 落点在输入框内时不接管拖动，保证设置面板里的数字可以正常选择和编辑
+                    ignoreDrag = touchesTextInput(this, event.x.toInt(), event.y.toInt())
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    if (ignoreDrag) return false
+                    val dx = (event.rawX - dragDownRawX).toInt()
+                    val dy = (event.rawY - dragDownRawY).toInt()
+                    if (!dragActive && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        dragActive = true
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            dragTouchListener.onTouch(this, event)
+            return true
+        }
+    }
+
+    /** 判断坐标 (x, y) 是否落在 view 子树里的某个 EditText 上；坐标为 view 所在父布局的坐标系。 */
+    private fun touchesTextInput(view: View, x: Int, y: Int): Boolean {
+        if (view.visibility != View.VISIBLE) return false
+        val left = view.left + view.translationX
+        val top = view.top + view.translationY
+        if (x < left || x > left + view.width || y < top || y > top + view.height) return false
+        if (view is EditText) return true
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                val child = view.getChildAt(index)
+                val childX = (x - view.scrollX - child.left - child.translationX).toInt()
+                val childY = (y - view.scrollY - child.top - child.translationY).toInt()
+                if (touchesTextInput(child, childX, childY)) return true
+            }
+        }
+        return false
+    }
+
+    private val serviceReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                AutoTapperConfig.ACTION_CLICK_STATE_CHANGED -> {
+                    val wasClicking = isClicking
+                    isClicking = intent.getBooleanExtra(AutoTapperConfig.EXTRA_IS_CLICKING, false)
+                    isPaused = intent.getBooleanExtra(AutoTapperConfig.EXTRA_IS_PAUSED, false)
+                    currentPointIndex =
+                        intent.getIntExtra(AutoTapperConfig.EXTRA_CURRENT_POINT_INDEX, -1)
+                    roundsCompleted = intent.getIntExtra(
+                        AutoTapperConfig.EXTRA_ROUNDS_COMPLETED,
+                        0
+                    )
+                    pointRepeatProgress = intent.getIntExtra(
+                        AutoTapperConfig.EXTRA_POINT_REPEAT_PROGRESS,
+                        0
+                    )
+                    pendingAction = intent.getIntExtra(
+                        AutoTapperConfig.EXTRA_PENDING_ACTION,
+                        AutoTapperConfig.PENDING_NONE
+                    )
+                    if (!wasClicking && isClicking && isControllerExpanded) {
+                        showCollapsedHandle()
+                    }
+                    refreshControllerState()
+                    refreshMarkers()
+                    refreshNotification()
+                }
+
+                AutoTapperConfig.ACTION_POINT_SELECTED -> {
+                    refreshControllerState()
+                    refreshMarkers()
+                }
+
+                AutoTapperConfig.ACTION_CONTROLLER_ALPHA_CHANGED -> {
+                    refreshControllerAlpha()
+                }
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        applyLanguagePreference()
+        applyThemePreference()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        controllerAlpha = AutoTapperConfig.getControllerAlpha(this)
+        barMoreExpanded = AutoTapperConfig.getOverlayMoreExpanded(this)
+        registerServiceReceiver()
+        startAsForegroundService()
+    }
+
+    private fun applyThemePreference() {
+        val mode = when (AutoTapperConfig.getThemeMode(this)) {
+            AutoTapperConfig.THEME_LIGHT -> AppCompatDelegate.MODE_NIGHT_NO
+            AutoTapperConfig.THEME_DARK -> AppCompatDelegate.MODE_NIGHT_YES
+            else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+        }
+        AppCompatDelegate.setDefaultNightMode(mode)
+    }
+
+    private fun applyLanguagePreference() {
+        val tags = when (AutoTapperConfig.getLanguageMode(this)) {
+            AutoTapperConfig.LANGUAGE_CHINESE -> AutoTapperConfig.LANGUAGE_CHINESE
+            AutoTapperConfig.LANGUAGE_ENGLISH -> AutoTapperConfig.LANGUAGE_ENGLISH
+            else -> ""
+        }
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tags))
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!PermissionUtils.isOverlayPermissionGranted(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        when (intent?.action) {
+            AutoTapperConfig.ACTION_STOP_CONTROLLER -> {
+                closeController()
+                return START_NOT_STICKY
+            }
+
+            AutoTapperConfig.ACTION_START_PICKING -> {
+                showExpandedController()
+                showPickerOverlay()
+            }
+
+            AutoTapperConfig.ACTION_SHOW_CONTROLLER -> {
+                if (intent.getBooleanExtra(AutoTapperConfig.EXTRA_START_PICKING, false)) {
+                    showExpandedController()
+                    showPickerOverlay()
+                } else {
+                    showExpandedController()
+                }
+            }
+
+            null -> showCollapsedHandle(animate = false)
+        }
+
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        snapAnimator?.cancel()
+        stopClickingIfNeeded()
+        dismissPickerOverlay()
+        hideMarkers()
+        removeViewSafely(controlHostView)
+        removeViewSafely(pickerView)
+        pointMarkers.clear()
+        markerAnimators.clear()
+        controlHostView = null
+        pickerView = null
+        pickerActive = false
+        clearControllerRefs()
+        runCatching { unregisterReceiver(serviceReceiver) }
+        super.onDestroy()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        rebuildOverlayForTheme()
+    }
+
+    private fun rebuildOverlayForTheme() {
+        val wasExpanded = isControllerExpanded
+        val wasPicking = pickerActive
+        hideMarkers()
+        removeViewSafely(controlHostView)
+        removeViewSafely(pickerView)
+        controlHostView = null
+        pickerView = null
+        pickerActive = false
+        clearControllerRefs()
+        if (wasExpanded) showExpandedController(animate = false)
+        else showCollapsedHandle(animate = false)
+        if (wasPicking) showPickerOverlay()
+    }
+
+    /** 清空对当前悬浮视图各控件的引用，并停掉状态小圆点的闪烁动画。 */
+    private fun clearControllerRefs() {
+        statusDotAnimator?.cancel()
+        statusDotAnimator = null
+        statusDotPulsing = false
+        statusCapsuleVisible = false
+        controllerView = null
+        collapsedHandleView = null
+        playButtonView = null
+        addButtonView = null
+        clearButtonView = null
+        stopButtonView = null
+        settingsButtonView = null
+        settingsPanelView = null
+        foldButtonView = null
+        profilesButtonView = null
+        saveProfileButtonView = null
+        statusWrapView = null
+        statusDotView = null
+        statusTextView = null
+        statusDetailView = null
+    }
+
+    private fun registerServiceReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(AutoTapperConfig.ACTION_CLICK_STATE_CHANGED)
+            addAction(AutoTapperConfig.ACTION_POINT_SELECTED)
+            addAction(AutoTapperConfig.ACTION_CONTROLLER_ALPHA_CHANGED)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            serviceReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+    }
+
+    private fun startAsForegroundService() {
+        createNotificationChannel()
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification() =
+        NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_autotapper)
+            .setContentTitle(getString(R.string.overlay_notification_title))
+            .setContentText(
+                when {
+                    pendingAction == AutoTapperConfig.PENDING_STOP ->
+                        getString(R.string.overlay_notification_stopping)
+                    pendingAction == AutoTapperConfig.PENDING_PAUSE ->
+                        getString(R.string.overlay_notification_pause_pending)
+                    isClicking -> getString(R.string.overlay_notification_running)
+                    isPaused -> getString(R.string.overlay_notification_paused)
+                    else -> getString(R.string.overlay_notification_idle)
+                }
+            )
+            .setOngoing(true)
+            .setContentIntent(buildOpenAppPendingIntent())
+            .addAction(
+                0,
+                getString(R.string.overlay_notification_stop),
+                buildStopControllerPendingIntent()
+            )
+            .build()
+
+    private fun refreshNotification() {
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun buildOpenAppPendingIntent(): PendingIntent {
+        val intent = Intent(this, MainActivity::class.java)
+        return PendingIntent.getActivity(
+            this,
+            100,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildStopControllerPendingIntent(): PendingIntent {
+        val intent = Intent(this, OverlayService::class.java)
+            .setAction(AutoTapperConfig.ACTION_STOP_CONTROLLER)
+        return PendingIntent.getService(
+            this,
+            101,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return
+        }
+
+        val manager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            getString(R.string.overlay_notification_channel),
+            NotificationManager.IMPORTANCE_LOW
+        )
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun showCollapsedHandle(animate: Boolean = true) {
+        isControllerExpanded = false
+        if (settingsExpanded) setControllerFocusable(false)
+        dismissPickerOverlay()
+        clearControllerRefs()
+        settingsExpanded = false
+        hideMarkers()
+
+        val x = if (dockOnRight) screenWidth - dp(48) - dp(8) else dp(8)
+        val y = when {
+            collapsedAnchorY >= 0 -> collapsedAnchorY
+            floatY >= 0 -> floatY
+            else -> (screenHeight - dp(48)) / 2
+        }
+        floatX = x
+        floatY = y
+
+        val host = ensureControlHost(x, y)
+        host.animate().cancel()
+        host.clearAnimation()
+        val view = buildControllerView(collapsed = true)
+        host.removeAllViews()
+        host.addView(view)
+        controllerView = view
+        updateControlHostPosition(host, x, y)
+        view.post {
+            if (controllerView === view) {
+                snapToNearestEdge(host, animate)
+            }
+        }
+
+        refreshControllerState()
+    }
+
+    private fun showExpandedController(animate: Boolean = true) {
+        val wasExpanded = isControllerExpanded
+        isControllerExpanded = true
+
+        val x = when {
+            wasExpanded && floatX >= 0 -> floatX
+            dockOnRight -> (screenWidth - dp(56) - dp(8)).coerceAtLeast(0)
+            else -> dp(8)
+        }
+        val y = when {
+            collapsedAnchorY >= 0 -> collapsedAnchorY
+            floatY >= 0 -> floatY
+            else -> (screenHeight - dp(320)) / 2
+        }
+        floatX = x
+        floatY = y
+        collapsedAnchorY = y
+
+        val host = ensureControlHost(x, y)
+        host.animate().cancel()
+        host.clearAnimation()
+        val view = buildControllerView(collapsed = false)
+        host.removeAllViews()
+        host.addView(view)
+        controllerView = view
+        updateControlHostPosition(host, x, y)
+
+        view.post {
+            if (controllerView !== view) {
+                return@post
+            }
+            snapToNearestEdge(host, animate)
+        }
+
+        refreshControllerState()
+        refreshMarkers()
+    }
+
+    private fun ensureControlHost(x: Int, y: Int): FrameLayout {
+        controlHostView?.let { return it }
+        ensurePickerLayer()
+        return FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+            windowManager.addView(this, floatLayoutParams(x, y))
+            controlHostView = this
+        }
+    }
+
+    private fun updateControlHostPosition(host: View, x: Int, y: Int) {
+        val params = host.layoutParams as? WindowManager.LayoutParams ?: return
+        params.x = x
+        params.y = y
+        runCatching { windowManager.updateViewLayout(host, params) }
+    }
+
+    private fun resolveWindowView(view: View): View {
+        val host = controlHostView
+        return if (host != null && (view === host || view.parent === host)) host else view
+    }
+
+    private fun updateFloatPosition(view: View) {
+        val windowView = resolveWindowView(view)
+        val params = windowView.layoutParams as WindowManager.LayoutParams
+        params.x = floatX
+        params.y = floatY
+        windowManager.updateViewLayout(windowView, params)
+    }
+
+    private fun snapToNearestEdge(view: View, animate: Boolean) {
+        val windowView = resolveWindowView(view)
+        if (windowView.width <= 0 || windowView.height <= 0) return
+        val params = windowView.layoutParams as WindowManager.LayoutParams
+        dockOnRight = params.x + windowView.width / 2 >= screenWidth / 2
+        val targetX = if (dockOnRight) {
+            (screenWidth - windowView.width - dp(8)).coerceAtLeast(0)
+        } else {
+            dp(8)
+        }
+        val targetY = params.y.coerceIn(
+            dp(8),
+            maxOf(dp(8), screenHeight - windowView.height - dp(8))
+        )
+        collapsedAnchorY = targetY
+        snapAnimator?.cancel()
+        if (!animate) {
+            floatX = targetX
+            floatY = targetY
+            updateFloatPosition(windowView)
+            return
+        }
+
+        val startX = params.x
+        val startY = params.y
+        snapAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SNAP_DURATION
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { animator ->
+                val progress = animator.animatedValue as Float
+                val currentParams = windowView.layoutParams as? WindowManager.LayoutParams
+                    ?: return@addUpdateListener
+                currentParams.x = (startX + (targetX - startX) * progress).toInt()
+                currentParams.y = (startY + (targetY - startY) * progress).toInt()
+                runCatching { windowManager.updateViewLayout(windowView, currentParams) }
+                floatX = currentParams.x
+                floatY = currentParams.y
+            }
+            start()
+        }
+    }
+
+    /**
+     * 构建悬浮控制器。
+     *
+     * 展开态：宽 56dp 的竖直条，按钮自上而下为 播放、取点、删除末点、停止/清空、折叠，
+     * 折叠按钮下方依次是 设置、方案、保存方案（可整组收起），最后是 收起、关闭。
+     * 收起态：屏幕边缘的悬浮球。
+     *
+     * 运行状态不放在竖直条里，而是以“状态胶囊”的形式贴在竖直条或悬浮球朝向屏幕内侧的一侧；
+     * 设置面板也展开在同一侧。拖动和松手吸附由根布局统一处理。
+     */
+    private fun buildControllerView(collapsed: Boolean): View {
+        val isPicking = pickerActive
+        val root = DragAwareLinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            alpha = controllerAlpha
+        }
+        val mainRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        val sideColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = if (dockOnRight) Gravity.END else Gravity.START
+        }
+
+        val statusWrap = buildStatusWrap(collapsed)
+        statusWrapView = statusWrap
+        sideColumn.addView(statusWrap)
+
+        val anchor: View
+        if (collapsed) {
+            anchor = ImageView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+                scaleType = ImageView.ScaleType.CENTER
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                setImageResource(R.drawable.ic_floating_handle)
+                setColorFilter(color(R.color.primary))
+                background = ContextCompat.getDrawable(
+                    this@OverlayService,
+                    R.drawable.bg_floating_handle
+                )
+                setOnClickListener { clicked ->
+                    clicked.post {
+                        if (collapsedHandleView === clicked) showExpandedController()
+                    }
+                }
+                elevation = 8f
+            }
+            collapsedHandleView = anchor as ImageView
+        } else {
+            val bar = LinearLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT)
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = ContextCompat.getDrawable(
+                    this@OverlayService,
+                    R.drawable.bg_overlay_bar
+                )
+                setPadding(0, dp(6), 0, dp(6))
+                elevation = resources.getDimension(R.dimen.overlay_elevation)
+            }
+
+            val collapseButton = buildActionButton(
+                iconRes = R.drawable.ic_overlay_collapse,
+                contentDescriptionRes = R.string.overlay_collapse_label
+            ).apply {
+                scaleX = if (dockOnRight) -1f else 1f
+                isEnabled = !isPicking
+                alpha = if (isPicking) 0.4f else 1f
+                setOnClickListener { clicked ->
+                    clicked.post {
+                        if (isControllerExpanded) showCollapsedHandle()
+                    }
+                }
+            }
+
+            if (isPicking) {
+                val cancelButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_close,
+                    contentDescriptionRes = R.string.cancel_capture
+                ).apply {
+                    setOnClickListener { cancelPicking() }
+                }
+                val doneButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_done,
+                    contentDescriptionRes = R.string.finish_capture,
+                    primary = true
+                ).apply {
+                    setOnClickListener { finishPicking() }
+                }
+                bar.addView(doneButton)
+                bar.addView(cancelButton)
+                bar.addView(collapseButton)
+            } else {
+                val addButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_add,
+                    contentDescriptionRes = R.string.overlay_add_button_desc
+                ).apply {
+                    setOnClickListener {
+                        if (!isClicking && !isPaused &&
+                            pendingAction == AutoTapperConfig.PENDING_NONE
+                        ) {
+                            if (settingsExpanded) toggleSettingsPanel()
+                            showPickerOverlay()
+                        }
+                    }
+                }
+                addButtonView = addButton
+
+                val clearButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_delete,
+                    contentDescriptionRes = R.string.overlay_clear_button_desc
+                ).apply {
+                    setOnClickListener { removeLastPoint() }
+                }
+                clearButtonView = clearButton
+
+                val playButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_play,
+                    contentDescriptionRes = R.string.overlay_play_button_desc,
+                    primary = true
+                ).apply {
+                    setOnClickListener { toggleClicking() }
+                }
+                playButtonView = playButton
+
+                val stopButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_stop,
+                    contentDescriptionRes = R.string.overlay_stop_button_desc
+                ).apply {
+                    setColorFilter(color(R.color.danger))
+                    setOnClickListener { handleStopOrClearAll() }
+                }
+                stopButtonView = stopButton
+
+                val foldButton = buildActionButton(
+                    iconRes = if (barMoreExpanded) R.drawable.ic_expand_less else R.drawable.ic_expand_more,
+                    contentDescriptionRes = if (barMoreExpanded) {
+                        R.string.overlay_more_collapse_desc
+                    } else {
+                        R.string.overlay_more_expand_desc
+                    }
+                ).apply {
+                    setColorFilter(
+                        color(if (barMoreExpanded) R.color.primary else R.color.text_primary)
+                    )
+                    setOnClickListener { toggleMoreSection() }
+                }
+                foldButtonView = foldButton
+
+                val settingsButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_settings,
+                    contentDescriptionRes = R.string.overlay_settings_button_desc
+                ).apply {
+                    setColorFilter(
+                        color(if (settingsExpanded) R.color.primary else R.color.text_primary)
+                    )
+                    setOnClickListener { toggleSettingsPanel() }
+                }
+                settingsButtonView = settingsButton
+
+                val profilesButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_profiles,
+                    contentDescriptionRes = R.string.overlay_profiles_button_desc
+                ).apply {
+                    setOnClickListener { showOverlayProfileList() }
+                }
+                profilesButtonView = profilesButton
+
+                val saveProfileButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_save,
+                    contentDescriptionRes = R.string.overlay_profile_save_button_desc
+                ).apply {
+                    setOnClickListener { showOverlaySaveProfileDialog() }
+                }
+                saveProfileButtonView = saveProfileButton
+
+                val closeButton = buildActionButton(
+                    iconRes = R.drawable.ic_overlay_close,
+                    contentDescriptionRes = R.string.overlay_close_button_desc
+                ).apply {
+                    setOnClickListener { closeController() }
+                }
+
+                bar.addView(playButton)
+                bar.addView(barDivider())
+                bar.addView(addButton)
+                bar.addView(clearButton)
+                bar.addView(stopButton)
+                bar.addView(foldButton)
+                if (barMoreExpanded) {
+                    bar.addView(barDivider())
+                    bar.addView(settingsButton)
+                    bar.addView(profilesButton)
+                    bar.addView(saveProfileButton)
+                }
+                bar.addView(barDivider())
+                bar.addView(collapseButton)
+                bar.addView(closeButton)
+
+                val settingsPanel = buildSettingsPanel()
+                settingsPanel.visibility = if (settingsExpanded) View.VISIBLE else View.GONE
+                settingsPanelView = settingsPanel
+                sideColumn.addView(settingsPanel)
+            }
+            anchor = bar
+        }
+
+        if (dockOnRight) {
+            mainRow.addView(sideColumn)
+            mainRow.addView(anchor)
+        } else {
+            mainRow.addView(anchor)
+            mainRow.addView(sideColumn)
+        }
+        root.addView(mainRow)
+        return root
+    }
+
+    /**
+     * 状态胶囊：贴在竖直条或悬浮球内侧的一枚小药丸，运行或取点时显示一行简短状态。
+     * 点击胶囊可展开完整状态（等待时间、按压、轮数、点位进度和坐标）。
+     */
+    private fun buildStatusWrap(collapsed: Boolean): LinearLayout {
+        val dot = View(this)
+        statusDotView = dot
+
+        val label = TextView(this).apply {
+            setTextColor(color(R.color.text_primary))
+            textSize = 12f
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        statusTextView = label
+
+        val capsule = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = false
+            contentDescription = getString(R.string.overlay_status_detail_desc)
+            background = roundedDrawable(
+                fillColor = color(R.color.surface_container_high),
+                strokeColor = color(R.color.outline),
+                radiusDp = 16f
+            )
+            setPadding(dp(10), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(32)
+            ).apply { topMargin = if (collapsed) dp(8) else dp(6) }
+            setOnClickListener { toggleStatusDetail() }
+            addView(dot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(6) })
+            addView(label)
+        }
+
+        val detail = TextView(this).apply {
+            setTextColor(color(R.color.text_secondary))
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            visibility = View.GONE
+            background = roundedDrawable(
+                fillColor = color(R.color.surface_container_high),
+                strokeColor = color(R.color.outline),
+                radiusDp = 14f
+            )
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(dp(236), LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(6) }
+        }
+        statusDetailView = detail
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = if (dockOnRight) Gravity.END else Gravity.START
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = if (dockOnRight) 0 else dp(6)
+                marginEnd = if (dockOnRight) dp(6) else 0
+            }
+            visibility = View.GONE
+            addView(capsule)
+            addView(detail)
+        }
+    }
+
+    private fun toggleStatusDetail() {
+        if (!isClicking && !isPaused && pendingAction == AutoTapperConfig.PENDING_NONE) return
+        statusDetailExpanded = !statusDetailExpanded
+        refreshControllerState()
+        controllerView?.post {
+            controllerView?.let { snapToNearestEdge(it, animate = true) }
+        }
+    }
+
+    private fun barDivider(): View = View(this).apply {
+        layoutParams = LinearLayout.LayoutParams(dp(22), dp(1)).apply {
+            topMargin = dp(4)
+            bottomMargin = dp(4)
+        }
+        setBackgroundColor(color(R.color.outline))
+    }
+
+    private fun buildActionButton(
+        iconRes: Int,
+        contentDescriptionRes: Int,
+        primary: Boolean = false
+    ) =
+        ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            adjustViewBounds = true
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setImageResource(iconRes)
+            setColorFilter(color(if (primary) R.color.on_primary else R.color.text_primary))
+            this.contentDescription = getString(contentDescriptionRes)
+            background = ContextCompat.getDrawable(
+                this@OverlayService,
+                if (primary) R.drawable.bg_overlay_primary_button
+                else R.drawable.bg_circular_button
+            )
+            TooltipCompat.setTooltipText(this, getString(contentDescriptionRes))
+        }
+
+    private fun buildSettingsPanel(): LinearLayout {
+        val prefs = AutoTapperConfig.prefs(this)
+        val interval = buildSettingField(
+            R.string.overlay_setting_interval,
+            prefs.getLong(AutoTapperConfig.KEY_INTERVAL_MS, 400L).toString()
+        )
+        val random = buildSettingField(
+            R.string.overlay_setting_random,
+            prefs.getLong(AutoTapperConfig.KEY_RANDOM_EXTRA_MS, 80L).toString()
+        )
+        val rounds = buildSettingField(
+            R.string.overlay_setting_rounds,
+            prefs.getInt(AutoTapperConfig.KEY_REPEAT_COUNT, 0).toString()
+        )
+        val hold = buildSettingField(
+            R.string.overlay_setting_hold,
+            AutoTapperConfig.getDefaultHoldDuration(this).toString()
+        )
+        val pointRepeat = buildSettingField(
+            R.string.overlay_setting_repeat,
+            AutoTapperConfig.getDefaultPointRepeat(this).toString()
+        )
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedDrawable(
+                fillColor = color(R.color.surface_variant),
+                strokeColor = color(R.color.outline_variant),
+                radiusDp = 14f
+            )
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            // 设置面板展开在竖直条内侧，固定宽度
+            layoutParams = LinearLayout.LayoutParams(
+                dp(248),
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        panel.addView(TextView(this).apply {
+            text = getString(R.string.overlay_settings_title)
+            setTextColor(color(R.color.text_primary))
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        panel.addView(buildSettingRow(interval.first, random.first))
+        panel.addView(buildSettingRow(hold.first, pointRepeat.first))
+        panel.addView(buildSettingRow(rounds.first, null))
+        panel.addView(TextView(this).apply {
+            text = getString(R.string.overlay_settings_apply_all)
+            setTextColor(color(R.color.text_secondary))
+            textSize = 11f
+            setPadding(0, dp(8), 0, 0)
+        })
+        panel.addView(LinearLayout(this).apply {
+            gravity = Gravity.END
+            setPadding(0, dp(8), 0, 0)
+            addView(
+                buildActionButton(
+                    R.drawable.ic_overlay_done,
+                    R.string.overlay_settings_save_desc,
+                    primary = true
+                ).apply {
+                    setOnClickListener {
+                        saveOverlaySettings(
+                            interval.second,
+                            random.second,
+                            rounds.second,
+                            hold.second,
+                            pointRepeat.second
+                        )
+                    }
+                }
+            )
+        })
+        return panel
+    }
+
+    private fun buildSettingField(labelRes: Int, value: String): Pair<LinearLayout, EditText> {
+        val input = EditText(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            )
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(value)
+            setSelectAllOnFocus(true)
+            setTextColor(color(R.color.text_primary))
+            setHintTextColor(color(R.color.text_secondary))
+            textSize = 14f
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedDrawable(
+                fillColor = color(R.color.surface_container),
+                strokeColor = color(R.color.outline),
+                radiusDp = 10f
+            )
+            setPadding(dp(10), 0, dp(10), 0)
+            setOnFocusChangeListener { view, hasFocus ->
+                if (hasFocus) {
+                    view.post {
+                        val inputMethodManager =
+                            getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                        inputMethodManager.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+                    }
+                }
+            }
+        }
+        val field = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+            addView(TextView(this@OverlayService).apply {
+                text = getString(labelRes)
+                setTextColor(color(R.color.text_secondary))
+                textSize = 11f
+                setPadding(0, 0, 0, dp(4))
+            })
+            addView(input)
+        }
+        return field to input
+    }
+
+    private fun buildSettingRow(first: View, second: View?): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+            addView(first)
+            if (second != null) {
+                addView(View(this@OverlayService).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(8), 1)
+                })
+                addView(second)
+            } else {
+                addView(View(this@OverlayService).apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        0,
+                        1,
+                        1f
+                    )
+                })
+            }
+        }
+
+    private fun saveOverlaySettings(
+        intervalInput: EditText,
+        randomInput: EditText,
+        roundsInput: EditText,
+        holdInput: EditText,
+        pointRepeatInput: EditText
+    ) {
+        val interval = intervalInput.text.toString().toLongOrNull()
+        val random = randomInput.text.toString().toLongOrNull()
+        val rounds = roundsInput.text.toString().toIntOrNull()
+        val hold = holdInput.text.toString().toLongOrNull()
+        val repeats = pointRepeatInput.text.toString().toIntOrNull()
+        val valid = interval != null && interval >= 100L &&
+            random != null && random >= 0L && rounds != null && rounds >= 0 &&
+            hold != null && hold in AutoTapperConfig.MIN_HOLD_DURATION_MS..
+            AutoTapperConfig.MAX_HOLD_DURATION_MS && repeats != null &&
+            repeats in 1..AutoTapperConfig.MAX_POINT_REPEAT
+        if (!valid) {
+            Toast.makeText(this, R.string.overlay_settings_invalid, Toast.LENGTH_LONG).show()
+            return
+        }
+        AutoTapperConfig.saveBaseConfig(this, interval!!, random!!, rounds!!)
+        AutoTapperConfig.saveDefaultPointSettings(this, hold!!, repeats!!)
+        AutoTapperConfig.applyDefaultPointSettingsToAll(this)
+        broadcastPointsChanged()
+        refreshControllerState()
+        toggleSettingsPanel()
+    }
+
+    private fun toggleSettingsPanel() {
+        if (isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) return
+        val panel = settingsPanelView ?: return
+        settingsExpanded = !settingsExpanded
+        settingsButtonView?.setColorFilter(
+            color(if (settingsExpanded) R.color.primary else R.color.text_primary)
+        )
+        if (settingsExpanded) {
+            setControllerFocusable(true)
+            panel.visibility = View.VISIBLE
+            panel.alpha = 0f
+            panel.translationY = -dp(8).toFloat()
+            panel.animate().alpha(1f).translationY(0f).setDuration(200L).start()
+            panel.post {
+                controllerView?.let { snapToNearestEdge(it, animate = true) }
+            }
+        } else {
+            setControllerFocusable(false)
+            panel.animate()
+                .alpha(0f)
+                .translationY((-dp(8)).toFloat())
+                .setDuration(160L)
+                .withEndAction {
+                    panel.visibility = View.GONE
+                    controllerView?.post {
+                        controllerView?.let { snapToNearestEdge(it, animate = true) }
+                    }
+                }
+                .start()
+        }
+    }
+
+    private fun setControllerFocusable(focusable: Boolean) {
+        val view = controlHostView ?: return
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        params.flags = if (focusable) {
+            (params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()) or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        } else {
+            (params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) and
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL.inv()
+        }
+        params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        runCatching { windowManager.updateViewLayout(view, params) }
+        if (!focusable) {
+            val inputMethodManager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+            inputMethodManager.hideSoftInputFromWindow(view.windowToken, 0)
+            view.clearFocus()
+        }
+    }
+
+    private fun showPickerOverlay() {
+        if (pickerActive) return
+
+        sessionStartCount = AutoTapperConfig.loadPoints(this).size
+        settingsExpanded = false
+        pickerActive = true
+        val view = ensurePickerLayer()
+        view.visibility = View.VISIBLE
+        val params = view.layoutParams as? WindowManager.LayoutParams
+        if (params != null) {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            runCatching { windowManager.updateViewLayout(view, params) }
+        }
+        rebuildExpandedControllerOnTop()
+        refreshMarkers()
+    }
+
+    private fun ensurePickerLayer(): View {
+        pickerView?.let { return it }
+        val view = LayoutInflater.from(this).inflate(R.layout.overlay_layout, null)
+        view.findViewById<View>(R.id.capture_root).setOnTouchListener { _, event ->
+            if (pickerActive && event.action == MotionEvent.ACTION_DOWN) {
+                addPickedPoint(event.rawX.toInt(), event.rawY.toInt())
+                true
+            } else {
+                true
+            }
+        }
+        view.visibility = View.GONE
+        windowManager.addView(view, fullscreenLayoutParams(active = false))
+        pickerView = view
+        return view
+    }
+
+    private fun dismissPickerOverlay() {
+        pickerActive = false
+        val view = pickerView ?: return
+        view.visibility = View.GONE
+        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        runCatching { windowManager.updateViewLayout(view, params) }
+    }
+
+    private fun addPickedPoint(x: Int, y: Int) {
+        AutoTapperConfig.addPoint(this, x, y)
+        broadcastPointsChanged(x, y)
+        refreshControllerState()
+        refreshMarkers()
+    }
+
+    private fun finishPicking() {
+        dismissPickerOverlay()
+        rebuildExpandedControllerOnTop()
+        refreshMarkers()
+    }
+
+    private fun cancelPicking() {
+        rollbackPickedPoints()
+        dismissPickerOverlay()
+        rebuildExpandedControllerOnTop()
+        refreshMarkers()
+    }
+
+    private fun rollbackPickedPoints() {
+        val all = AutoTapperConfig.loadPoints(this)
+        if (all.size > sessionStartCount) {
+            AutoTapperConfig.savePoints(this, all.take(sessionStartCount))
+        }
+        broadcastPointsChanged()
+    }
+
+    private fun rebuildExpandedControllerOnTop() {
+        val host = controlHostView ?: run {
+            showExpandedController(animate = false)
+            return
+        }
+        clearControllerRefs()
+        val view = buildControllerView(collapsed = false)
+        host.removeAllViews()
+        host.addView(view)
+        controllerView = view
+        view.post {
+            if (controllerView === view) {
+                snapToNearestEdge(host, animate = false)
+            }
+        }
+        refreshControllerState()
+    }
+
+    private fun broadcastPointsChanged(x: Int = -1, y: Int = -1) {
+        sendBroadcast(
+            Intent(AutoTapperConfig.ACTION_POINT_SELECTED)
+                .setPackage(packageName)
+                .putExtra(AutoTapperConfig.EXTRA_TAP_X, x)
+                .putExtra(AutoTapperConfig.EXTRA_TAP_Y, y)
+        )
+    }
+
+    private fun removeLastPoint() {
+        if (isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) return
+
+        if (AutoTapperConfig.loadPoints(this).isEmpty()) {
+            Toast.makeText(this, R.string.no_point_to_delete_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        AutoTapperConfig.removeLastPoint(this)
+        broadcastPointsChanged()
+        refreshControllerState()
+        refreshMarkers()
+    }
+
+    private fun clearAllPoints() {
+        if (isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) return
+        if (AutoTapperConfig.loadPoints(this).isEmpty()) {
+            Toast.makeText(this, R.string.no_point_to_delete_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
+        AutoTapperConfig.clearPoints(this)
+        broadcastPointsChanged()
+        refreshControllerState()
+        refreshMarkers()
+    }
+
+    private fun handleStopOrClearAll() {
+        if (isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) {
+            sendBroadcast(Intent(AutoTapperConfig.ACTION_STOP_CLICKING).setPackage(packageName))
+        } else {
+            clearAllPoints()
+        }
+    }
+
+    private fun toggleClicking() {
+        if (pendingAction == AutoTapperConfig.PENDING_STOP) return
+        if (pendingAction == AutoTapperConfig.PENDING_PAUSE) {
+            sendBroadcast(Intent(AutoTapperConfig.ACTION_RESUME_CLICKING).setPackage(packageName))
+            return
+        }
+        if (isClicking) {
+            sendBroadcast(Intent(AutoTapperConfig.ACTION_PAUSE_CLICKING).setPackage(packageName))
+            return
+        }
+
+        if (isPaused) {
+            sendBroadcast(Intent(AutoTapperConfig.ACTION_RESUME_CLICKING).setPackage(packageName))
+            return
+        }
+
+        if (!PermissionUtils.isAccessibilityServiceEnabled(this, AutoClickService::class.java)) {
+            Toast.makeText(this, R.string.accessibility_permission_required, Toast.LENGTH_SHORT)
+                .show()
+            return
+        }
+
+        if (AutoTapperConfig.loadPoints(this).isEmpty()) {
+            Toast.makeText(this, R.string.point_required, Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        if (settingsExpanded) toggleSettingsPanel()
+        sendBroadcast(Intent(AutoTapperConfig.ACTION_START_CLICKING).setPackage(packageName))
+    }
+
+    private fun refreshControllerAlpha() {
+        controllerAlpha = AutoTapperConfig.getControllerAlpha(this)
+        // 悬浮球是控制器根布局的子视图，只需在根布局上设置一次透明度
+        controllerView?.alpha = controllerAlpha
+    }
+
+    private fun refreshControllerState() {
+        val hasPoint = AutoTapperConfig.hasPoints(this)
+        val sessionActive = isClicking || isPaused ||
+            pendingAction != AutoTapperConfig.PENDING_NONE
+
+        collapsedHandleView?.apply {
+            background = ContextCompat.getDrawable(this@OverlayService, R.drawable.bg_floating_handle)
+            setColorFilter(color(R.color.primary))
+            scaleX = if (isClicking) 1.08f else 1f
+            scaleY = if (isClicking) 1.08f else 1f
+        }
+
+        playButtonView?.apply {
+            setImageResource(if (isClicking) R.drawable.ic_overlay_pause else R.drawable.ic_overlay_play)
+            isEnabled = pendingAction != AutoTapperConfig.PENDING_STOP
+            alpha = if (isEnabled) 1f else 0.45f
+            contentDescription = getString(
+                when {
+                    pendingAction == AutoTapperConfig.PENDING_PAUSE ->
+                        R.string.overlay_resume_button_desc
+                    isClicking -> R.string.overlay_pause_button_desc
+                    isPaused -> R.string.overlay_resume_button_desc
+                    else -> R.string.overlay_play_button_desc
+                }
+            )
+            TooltipCompat.setTooltipText(this, contentDescription)
+        }
+
+        addButtonView?.apply {
+            isEnabled = !sessionActive
+            alpha = if (isEnabled) 1f else 0.45f
+        }
+        settingsButtonView?.apply {
+            isEnabled = !sessionActive
+            alpha = if (isEnabled) 1f else 0.45f
+        }
+        // 方案 / 保存方案：运行、暂停或有待处理动作时不可用
+        profilesButtonView?.apply {
+            isEnabled = !sessionActive
+            alpha = if (isEnabled) 1f else 0.45f
+        }
+        saveProfileButtonView?.apply {
+            isEnabled = !sessionActive
+            alpha = if (isEnabled) 1f else 0.45f
+        }
+        clearButtonView?.apply {
+            isEnabled = hasPoint && !sessionActive
+            alpha = if (isEnabled) 1f else 0.45f
+        }
+        stopButtonView?.apply {
+            isEnabled = (sessionActive && pendingAction != AutoTapperConfig.PENDING_STOP) ||
+                (!sessionActive && hasPoint)
+            alpha = if (isEnabled) 1f else 0.45f
+            val clearing = !sessionActive
+            setImageResource(
+                if (clearing) R.drawable.ic_overlay_clear_all else R.drawable.ic_overlay_stop
+            )
+            contentDescription = getString(
+                if (clearing) R.string.overlay_clear_all_button_desc
+                else R.string.overlay_stop_button_desc
+            )
+            TooltipCompat.setTooltipText(this, contentDescription)
+        }
+        refreshStatusCapsule(sessionActive)
+    }
+
+    /** 运行状态胶囊：运行/暂停/取点时显示一行简短状态，点击可展开完整详情。 */
+    private fun refreshStatusCapsule(sessionActive: Boolean) {
+        val showCapsule = sessionActive || pickerActive
+        val wrap = statusWrapView
+        if (wrap != null) {
+            wrap.visibility = if (showCapsule) View.VISIBLE else View.GONE
+        }
+        if (showCapsule) {
+            statusTextView?.text = buildStatusCapsuleText()
+            statusDetailView?.text = buildControllerStatusText() + "\n" +
+                buildControllerPointsText()
+        }
+        val detail = statusDetailView
+        if (detail != null) {
+            detail.visibility = if (showCapsule && statusDetailExpanded && !pickerActive) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
+        }
+        updateStatusDot()
+
+        // 胶囊出现或消失会改变悬浮窗宽度，需要重新吸附到屏幕边缘。
+        if (wrap != null && showCapsule != statusCapsuleVisible) {
+            statusCapsuleVisible = showCapsule
+            wrap.post {
+                controlHostView?.let { snapToNearestEdge(it, animate = true) }
+            }
+        }
+    }
+
+    private fun buildStatusCapsuleText(): String {
+        if (pickerActive) {
+            return getString(
+                R.string.picker_counter_template,
+                AutoTapperConfig.loadPoints(this).size
+            )
+        }
+        val total = AutoTapperConfig.loadPoints(this).size
+        return when {
+            pendingAction == AutoTapperConfig.PENDING_STOP ->
+                getString(R.string.overlay_state_stopping)
+            pendingAction == AutoTapperConfig.PENDING_PAUSE ->
+                getString(R.string.overlay_state_pause_pending)
+            isClicking && currentPointIndex in 0 until total ->
+                getString(
+                    R.string.overlay_capsule_running_point,
+                    roundsCompleted,
+                    currentPointIndex + 1,
+                    total
+                )
+            isClicking -> getString(R.string.overlay_capsule_running, roundsCompleted)
+            isPaused -> getString(R.string.overlay_capsule_paused, roundsCompleted)
+            else -> getString(R.string.overlay_state_idle)
+        }
+    }
+
+    private fun updateStatusDot() {
+        val dot = statusDotView ?: return
+        val pulsing = isClicking && pendingAction == AutoTapperConfig.PENDING_NONE
+        val dotColor = color(
+            when {
+                isClicking -> R.color.primary
+                isPaused -> R.color.accent
+                else -> R.color.text_secondary
+            }
+        )
+        dot.background = roundedDrawable(dotColor, dotColor, 4f, GradientDrawable.OVAL)
+        if (pulsing == statusDotPulsing) return
+        statusDotPulsing = pulsing
+        statusDotAnimator?.cancel()
+        statusDotAnimator = null
+        dot.alpha = 1f
+        if (pulsing) {
+            statusDotAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.2f).apply {
+                duration = 700L
+                repeatCount = ObjectAnimator.INFINITE
+                repeatMode = ObjectAnimator.REVERSE
+                start()
+            }
+        }
+    }
+
+    /** 折叠 / 展开“设置、方案、保存方案”这一组按钮。 */
+    private fun toggleMoreSection() {
+        if (pickerActive) return
+        barMoreExpanded = !barMoreExpanded
+        AutoTapperConfig.saveOverlayMoreExpanded(this, barMoreExpanded)
+        if (settingsExpanded) {
+            settingsExpanded = false
+            setControllerFocusable(false)
+        }
+        rebuildExpandedControllerOnTop()
+    }
+
+    /** 点“方案”：列出已保存方案，点一下即可整套加载。 */
+    private fun showOverlayProfileList() {
+        if (isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) return
+
+        val profiles = AutoTapperConfig.loadProfiles(this)
+        if (profiles.isEmpty()) {
+            Toast.makeText(this, R.string.profile_list_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val activeId = AutoTapperConfig.getActiveProfile(this)?.id
+        val labels = profiles.map { profile ->
+            val roundsText = if (profile.repeatCount == 0) {
+                getString(R.string.overlay_repeat_infinite)
+            } else {
+                getString(R.string.overlay_repeat_finite, profile.repeatCount)
+            }
+            val summary = getString(
+                R.string.profile_summary_template,
+                profile.points.size,
+                profile.intervalMs,
+                roundsText
+            )
+            if (profile.id == activeId) {
+                "${profile.name} · $summary · ${getString(R.string.profile_active_short)}"
+            } else {
+                "${profile.name} · $summary"
+            }
+        }.toTypedArray()
+        val checked = profiles.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+
+        val dialog = overlayDialogBuilder()
+            .setTitle(R.string.profile_select_title)
+            .setSingleChoiceItems(labels, checked) { choice, which ->
+                val target = profiles[which]
+                choice.dismiss()
+                switchToProfile(target)
+            }
+            .setNegativeButton(R.string.cancel_capture, null)
+            .create()
+        showOverlayDialog(dialog, showKeyboard = false)
+    }
+
+    /** 切换方案；当前配置有未保存的修改时先询问保存还是放弃。 */
+    private fun switchToProfile(target: AutomationProfile) {
+        if (isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) return
+
+        val active = AutoTapperConfig.getActiveProfile(this)
+        if (active != null && AutoTapperConfig.isActiveProfileModified(this)) {
+            showOverlayConfirmDialog(
+                titleRes = R.string.profile_unsaved_title,
+                message = getString(R.string.profile_unsaved_message, active.name),
+                positiveRes = R.string.profile_save_and_switch,
+                neutralRes = R.string.profile_discard_and_switch,
+                onPositive = {
+                    AutoTapperConfig.saveCurrentProfile(this, active.name)
+                    activateProfileFromOverlay(target.id)
+                },
+                onNeutral = { activateProfileFromOverlay(target.id) }
+            )
+            return
+        }
+        if (active == null && AutoTapperConfig.loadPoints(this).isNotEmpty()) {
+            showOverlayConfirmDialog(
+                titleRes = R.string.profile_unsaved_title,
+                message = getString(R.string.profile_unsaved_current_message),
+                positiveRes = R.string.profile_save_and_switch,
+                neutralRes = R.string.profile_discard_and_switch,
+                onPositive = { showOverlaySaveProfileDialog(pendingSwitchProfileId = target.id) },
+                onNeutral = { activateProfileFromOverlay(target.id) }
+            )
+            return
+        }
+        activateProfileFromOverlay(target.id)
+    }
+
+    private fun activateProfileFromOverlay(profileId: String) {
+        val profile = AutoTapperConfig.activateProfile(this, profileId) ?: return
+        statusDetailExpanded = false
+        refreshControllerState()
+        refreshMarkers()
+        broadcastPointsChanged()
+        Toast.makeText(
+            this,
+            getString(R.string.profile_loaded, profile.name),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /** 点“保存方案”：弹窗输入方案名称，同名则覆盖，新名称则另存一份。 */
+    private fun showOverlaySaveProfileDialog(pendingSwitchProfileId: String? = null) {
+        if (isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) return
+
+        val themedContext = ContextThemeWrapper(this, R.style.Theme_AutoTapper)
+        val view = LayoutInflater.from(themedContext).inflate(R.layout.dialog_profile_name, null)
+        val nameInput = view.findViewById<EditText>(R.id.et_profile_name)
+        nameInput.setText(AutoTapperConfig.getActiveProfile(this)?.name.orEmpty())
+        nameInput.setSelection(nameInput.text.length)
+
+        val nameDialog = overlayDialogBuilder()
+            .setTitle(R.string.profile_save_title)
+            .setView(view)
+            .setPositiveButton(R.string.profile_save, null)
+            .setNegativeButton(R.string.cancel_capture, null)
+            .create()
+        nameDialog.setOnShowListener {
+            nameInput.requestFocus()
+            nameDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = nameInput.text.toString().trim()
+                if (name.isBlank()) {
+                    nameInput.error = getString(R.string.profile_name_hint)
+                    return@setOnClickListener
+                }
+                val existing = AutoTapperConfig.loadProfiles(this)
+                    .firstOrNull { it.name.equals(name, ignoreCase = true) }
+                val activeId = AutoTapperConfig.getActiveProfile(this)?.id
+                if (existing != null && existing.id != activeId) {
+                    nameDialog.dismiss()
+                    showOverlayConfirmDialog(
+                        titleRes = R.string.profile_overwrite_title,
+                        message = getString(R.string.profile_overwrite_message, existing.name),
+                        positiveRes = R.string.profile_update,
+                        neutralRes = 0,
+                        onPositive = {
+                            afterProfileSaved(
+                                AutoTapperConfig.saveCurrentProfile(this, name),
+                                pendingSwitchProfileId
+                            )
+                        },
+                        onNeutral = {}
+                    )
+                } else {
+                    nameDialog.dismiss()
+                    afterProfileSaved(
+                        AutoTapperConfig.saveCurrentProfile(this, name),
+                        pendingSwitchProfileId
+                    )
+                }
+            }
+        }
+        showOverlayDialog(nameDialog, showKeyboard = true)
+    }
+
+    private fun afterProfileSaved(saved: AutomationProfile, pendingSwitchProfileId: String?) {
+        Toast.makeText(
+            this,
+            getString(R.string.profile_saved, saved.name),
+            Toast.LENGTH_SHORT
+        ).show()
+        if (pendingSwitchProfileId != null) {
+            activateProfileFromOverlay(pendingSwitchProfileId)
+        }
+    }
+
+    private fun showOverlayConfirmDialog(
+        titleRes: Int,
+        message: String,
+        positiveRes: Int,
+        neutralRes: Int,
+        onPositive: () -> Unit,
+        onNeutral: () -> Unit
+    ) {
+        val builder = overlayDialogBuilder()
+            .setTitle(titleRes)
+            .setMessage(message)
+            .setPositiveButton(positiveRes) { _, _ -> onPositive() }
+        if (neutralRes != 0) {
+            builder.setNeutralButton(neutralRes) { _, _ -> onNeutral() }
+        }
+        val dialog = builder
+            .setNegativeButton(R.string.cancel_capture, null)
+            .create()
+        showOverlayDialog(dialog, showKeyboard = false)
+    }
+
+    /** 悬浮窗所在窗口不持有焦点，对话框需要使用应用主题并设置悬浮窗类型才能正常弹出。 */
+    private fun overlayDialogBuilder(): AlertDialog.Builder =
+        AlertDialog.Builder(ContextThemeWrapper(this, R.style.Theme_AutoTapper))
+
+    private fun showOverlayDialog(dialog: AlertDialog, showKeyboard: Boolean) {
+        dialog.window?.setType(overlayWindowType())
+        dialog.window?.setSoftInputMode(
+            if (showKeyboard) {
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+            } else {
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+            }
+        )
+        dialog.show()
+    }
+
+    private fun buildControllerStatusText(): String {
+        val prefs = AutoTapperConfig.prefs(this)
+        val globalIntervalMs = prefs.getLong(
+            AutoTapperConfig.KEY_INTERVAL_MS,
+            400L
+        ).coerceAtLeast(100L)
+        val randomExtraMs = prefs.getLong(AutoTapperConfig.KEY_RANDOM_EXTRA_MS, 80L).coerceAtLeast(0L)
+        val repeatCount = prefs.getInt(AutoTapperConfig.KEY_REPEAT_COUNT, 0).coerceAtLeast(0)
+        val currentPoint = AutoTapperConfig.loadPoints(this).getOrNull(currentPointIndex)
+        val intervalMs = currentPoint?.delayMs?.takeIf { it > 0L } ?: globalIntervalMs
+        val holdDurationMs = currentPoint?.holdDurationMs ?: TapPoint.DEFAULT_HOLD_DURATION_MS
+
+        val repeatText = if (repeatCount == 0) {
+            getString(R.string.overlay_repeat_infinite)
+        } else {
+            getString(R.string.overlay_repeat_finite, repeatCount)
+        }
+        val stateText = when {
+            pendingAction == AutoTapperConfig.PENDING_STOP ->
+                getString(R.string.overlay_state_stopping)
+            pendingAction == AutoTapperConfig.PENDING_PAUSE ->
+                getString(R.string.overlay_state_pause_pending)
+            isClicking -> getString(R.string.overlay_state_running)
+            isPaused -> getString(R.string.overlay_state_paused)
+            else -> getString(R.string.overlay_state_idle)
+        }
+
+        return getString(
+            R.string.overlay_status_template,
+            stateText,
+            intervalMs,
+            intervalMs + randomExtraMs,
+            repeatText,
+            roundsCompleted,
+            holdDurationMs
+        )
+    }
+
+    private fun buildControllerPointsText(): String {
+        val points = AutoTapperConfig.loadPoints(this)
+        if (points.isEmpty()) {
+            return getString(R.string.overlay_point_missing)
+        }
+        val maxShown = 2
+        val head = points.take(maxShown).joinToString("  ") { "(${it.x},${it.y})" }
+        val coordinates = if (points.size > maxShown) {
+            "$head  ${getString(R.string.overlay_points_more, points.size - maxShown)}"
+        } else {
+            head
+        }
+        val current = points.getOrNull(currentPointIndex)
+        if ((isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) &&
+            current != null
+        ) {
+            val progress = getString(
+                R.string.overlay_current_point_progress,
+                currentPointIndex + 1,
+                (pointRepeatProgress + 1).coerceAtMost(current.repeatCount),
+                current.repeatCount
+            )
+            return "$progress\n$coordinates"
+        }
+        return coordinates
+    }
+
+    private fun refreshMarkers() {
+        val points = AutoTapperConfig.loadPoints(this)
+        if (!isControllerExpanded || points.isEmpty()) {
+            hideMarkers()
+            return
+        }
+
+        while (pointMarkers.size < points.size) {
+            val marker = View(this).apply {
+                background = roundedDrawable(
+                    fillColor = applyAlpha(color(R.color.accent), 0x66),
+                    strokeColor = applyAlpha(color(R.color.accent), 0xCC),
+                    radiusDp = 20f,
+                    shape = GradientDrawable.OVAL
+                )
+            }
+            windowManager.addView(marker, markerLayoutParams(0, 0))
+            pointMarkers.add(marker)
+        }
+        while (pointMarkers.size > points.size) {
+            val removed = pointMarkers.removeAt(pointMarkers.size - 1)
+            stopMarkerPulse(removed)
+            removeViewSafely(removed)
+        }
+
+        points.forEachIndexed { index, point ->
+            val marker = pointMarkers[index]
+            windowManager.updateViewLayout(marker, markerLayoutParams(point.x, point.y))
+            if ((isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) &&
+                index == currentPointIndex
+            ) {
+                marker.alpha = 1f
+                if (isClicking) startMarkerPulse(marker) else stopMarkerPulse(marker)
+            } else {
+                stopMarkerPulse(marker)
+                marker.alpha = 0.75f
+                marker.scaleX = 1f
+                marker.scaleY = 1f
+            }
+        }
+    }
+
+    private fun hideMarkers() {
+        pointMarkers.forEach { marker ->
+            stopMarkerPulse(marker)
+            removeViewSafely(marker)
+        }
+        pointMarkers.clear()
+    }
+
+    private fun startMarkerPulse(view: View) {
+        if (markerAnimators[view] != null) {
+            return
+        }
+        val animator = ObjectAnimator.ofPropertyValuesHolder(
+            view,
+            PropertyValuesHolder.ofFloat("scaleX", 1f, 1.25f),
+            PropertyValuesHolder.ofFloat("scaleY", 1f, 1.25f),
+            PropertyValuesHolder.ofFloat("alpha", 0.5f, 1f)
+        ).apply {
+            duration = 600L
+            repeatCount = ObjectAnimator.INFINITE
+            repeatMode = ObjectAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
+        markerAnimators[view] = animator
+    }
+
+    private fun stopMarkerPulse(view: View) {
+        markerAnimators.remove(view)?.cancel()
+    }
+
+    private fun floatLayoutParams(x: Int, y: Int) =
+        WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x
+            this.y = y
+        }
+
+    private fun markerLayoutParams(x: Int, y: Int): WindowManager.LayoutParams {
+        val size = dp(40)
+        return WindowManager.LayoutParams(
+            size,
+            size,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            this.x = x - size / 2
+            this.y = y - size / 2
+        }
+    }
+
+    private fun fullscreenLayoutParams(active: Boolean) =
+        WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                if (active) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+        }
+
+    private fun roundedDrawable(
+        fillColor: Int,
+        strokeColor: Int,
+        radiusDp: Float,
+        shape: Int = GradientDrawable.RECTANGLE
+    ) = GradientDrawable().apply {
+        this.shape = shape
+        cornerRadius = dp(radiusDp.toInt()).toFloat()
+        setColor(fillColor)
+        setStroke(dp(1), strokeColor)
+    }
+
+    private fun applyAlpha(color: Int, alpha: Int): Int =
+        (color and 0x00FFFFFF) or (alpha shl 24)
+
+    private fun color(resId: Int): Int = ContextCompat.getColor(this, resId)
+
+    private fun removeViewSafely(view: View?) {
+        view ?: return
+        runCatching { windowManager.removeView(view) }
+    }
+
+    private fun closeController() {
+        if (settingsExpanded) setControllerFocusable(false)
+        if (pickerActive) rollbackPickedPoints()
+        stopClickingIfNeeded()
+        stopSelf()
+    }
+
+    private fun stopClickingIfNeeded() {
+        if (isClicking || isPaused || pendingAction != AutoTapperConfig.PENDING_NONE) {
+            sendBroadcast(Intent(AutoTapperConfig.ACTION_STOP_CLICKING).setPackage(packageName))
+        }
+    }
+
+    private fun overlayWindowType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
+    private val screenWidth: Int
+        get() = resources.displayMetrics.widthPixels
+
+    private val screenHeight: Int
+        get() = resources.displayMetrics.heightPixels
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val NOTIFICATION_CHANNEL_ID = "autotapper_overlay_controller"
+        private const val NOTIFICATION_ID = 1001
+        private const val SNAP_DURATION = 220L
+    }
+}
