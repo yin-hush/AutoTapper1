@@ -86,6 +86,11 @@ class OverlayService : Service() {
     private var expandedPointIndex = -1
     private var pickerActionType = TapPoint.TYPE_TAP
     private var pendingSwipeStart: Pair<Int, Int>? = null
+    // 用户手动放下/拖动悬浮窗的位置锚点；脚本与内容变化都不改它
+    private var userAnchorX = -1
+    private var userAnchorY = -1
+
+    private data class DragTarget(val index: Int, val isEnd: Boolean)
 
     private data class PointMarkerViews(
         val arrow: ImageView,
@@ -184,6 +189,8 @@ class OverlayService : Service() {
         floatX = params.x
         floatY = params.y
         collapsedAnchorY = params.y
+        userAnchorX = params.x
+        userAnchorY = params.y
     }
 
     private fun dragFinish() {
@@ -524,8 +531,15 @@ class OverlayService : Service() {
         settingsExpanded = false
         hideMarkers()
 
-        val x = if (dockOnRight) screenWidth - dp(48) - dp(8) else dp(8)
+        val x = if (userAnchorX >= 0) {
+            userAnchorX.coerceIn(0, maxOf(0, screenWidth - dp(48)))
+        } else if (dockOnRight) {
+            screenWidth - dp(48) - dp(8)
+        } else {
+            dp(8)
+        }
         val y = when {
+            userAnchorY >= 0 -> userAnchorY.coerceIn(0, maxOf(0, screenHeight - dp(48)))
             collapsedAnchorY >= 0 -> collapsedAnchorY
             floatY >= 0 -> floatY
             else -> (screenHeight - dp(48)) / 2
@@ -555,11 +569,13 @@ class OverlayService : Service() {
         isControllerExpanded = true
 
         val x = when {
+            userAnchorX >= 0 -> userAnchorX.coerceIn(0, maxOf(0, screenWidth - dp(56)))
             wasExpanded && floatX >= 0 -> floatX
             dockOnRight -> (screenWidth - dp(56) - dp(8)).coerceAtLeast(0)
             else -> dp(8)
         }
         val y = when {
+            userAnchorY >= 0 -> userAnchorY
             collapsedAnchorY >= 0 -> collapsedAnchorY
             floatY >= 0 -> floatY
             else -> (screenHeight - dp(320)) / 2
@@ -625,13 +641,10 @@ class OverlayService : Service() {
      */
     private fun keepWindowInPlace(view: View) {
         val windowView = resolveWindowView(view)
-        if (windowView.width <= 0 || windowView.height <= 0) return
         val params = windowView.layoutParams as? WindowManager.LayoutParams ?: return
-        val newX = params.x.coerceIn(0, maxOf(0, screenWidth - windowView.width))
-        val newY = params.y.coerceIn(
-            dp(8),
-            maxOf(dp(8), screenHeight - windowView.height - dp(8))
-        )
+        // 位置只由用户决定：内容变化后恢复到用户放下的锚点，不做边缘重算
+        val newX = if (userAnchorX >= 0) userAnchorX else params.x
+        val newY = if (userAnchorY >= 0) userAnchorY else params.y
         if (newX == params.x && newY == params.y) return
         params.x = newX
         params.y = newY
@@ -663,6 +676,8 @@ class OverlayService : Service() {
             maxOf(dp(8), screenHeight - windowView.height - dp(8))
         )
         collapsedAnchorY = targetY
+        userAnchorX = targetX
+        userAnchorY = targetY
         snapAnimator?.cancel()
         if (targetX == params.x && targetY == params.y) return
         if (!animate) {
@@ -802,7 +817,7 @@ class OverlayService : Service() {
                 addButtonView = addButton
 
                 val clearButton = buildActionButton(
-                    iconRes = R.drawable.ic_overlay_delete,
+                    iconRes = R.drawable.ic_overlay_remove,
                     contentDescriptionRes = R.string.overlay_clear_button_desc
                 ).apply {
                     setOnClickListener { removeLastPoint() }
@@ -1245,14 +1260,16 @@ class OverlayService : Service() {
      * 只切换 FLAG_NOT_TOUCHABLE，不改位置和形态；手势结束后恢复，用户仍可点悬浮窗。
      */
     private fun setOverlayTouchPassthrough(enabled: Boolean) {
-        val view = controlHostView ?: return
-        val params = view.layoutParams as? WindowManager.LayoutParams ?: return
-        params.flags = if (enabled) {
-            params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        } else {
-            params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+        runCatching {
+            val view = controlHostView ?: return@runCatching
+            val params = view.layoutParams as? WindowManager.LayoutParams ?: return@runCatching
+            params.flags = if (enabled) {
+                params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else {
+                params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            }
+            windowManager.updateViewLayout(view, params)
         }
-        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     private fun setControllerFocusable(focusable: Boolean) {
@@ -1982,7 +1999,8 @@ class OverlayService : Service() {
     private fun openPointEditor(index: Int) {
         if (sessionActive()) return
         val point = AutoTapperConfig.loadPoints(this).getOrNull(index) ?: return
-        val view = LayoutInflater.from(this).inflate(R.layout.dialog_point_settings, null)
+        val themed = ContextThemeWrapper(this, R.style.Theme_AutoTapper)
+        val view = LayoutInflater.from(themed).inflate(R.layout.dialog_point_settings, null)
         val delayInput = view.findViewById<EditText>(R.id.et_point_delay)
         val repeatInput = view.findViewById<EditText>(R.id.et_point_repeat)
         val holdInput = view.findViewById<EditText>(R.id.et_point_hold)
@@ -2080,7 +2098,11 @@ class OverlayService : Service() {
                 Toast.makeText(this, R.string.point_action_saved, Toast.LENGTH_SHORT).show()
             }
         }
-        showOverlayDialog(dialog, showKeyboard = true)
+        try {
+            showOverlayDialog(dialog, showKeyboard = true)
+        } catch (t: Throwable) {
+            Toast.makeText(this, R.string.point_settings_invalid, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun buildPointInfo(point: TapPoint, index: Int): String {
@@ -2105,10 +2127,10 @@ class OverlayService : Service() {
     }
 
     private fun arrowDragListener() = View.OnTouchListener { view, event ->
-        val rawTag = view.tag as? Int ?: -1
-        if (rawTag == -1 || sessionActive()) return@OnTouchListener false
-        val isEnd = rawTag < 0
-        val index = if (isEnd) -rawTag - 1 else rawTag
+        val target = view.tag as? DragTarget ?: return@OnTouchListener false
+        if (sessionActive()) return@OnTouchListener false
+        val isEnd = target.isEnd
+        val index = target.index
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val point = AutoTapperConfig.loadPoints(this).getOrNull(index)
@@ -2289,7 +2311,7 @@ class OverlayService : Service() {
             val isSwipe = point.actionType == TapPoint.TYPE_SWIPE &&
                 point.endX >= 0 && point.endY >= 0
 
-            set.arrow.tag = index
+            set.arrow.tag = DragTarget(index, false)
             set.arrow.setImageResource(markerIcon(point))
             set.arrow.setColorFilter(color(R.color.primary))
             set.arrow.visibility = if (markersHidden) View.GONE else View.VISIBLE
@@ -2352,7 +2374,7 @@ class OverlayService : Service() {
                 endArrow.visibility = if (endVisible) View.VISIBLE else View.GONE
                 endBadge.visibility = if (endVisible) View.VISIBLE else View.GONE
                 if (endVisible) {
-                    endArrow.tag = -(index + 1)
+                    endArrow.tag = DragTarget(index, true)
                     endArrow.setImageResource(markerIcon(point, isEnd = true))
                     endArrow.setColorFilter(color(R.color.primary))
                     windowManager.updateViewLayout(

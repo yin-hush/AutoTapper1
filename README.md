@@ -14,6 +14,14 @@
   <a href="https://github.com/yin-hush/AutoTapper1/pulls"><img src="https://img.shields.io/badge/PRs-welcome-FF7A1A" alt="PRs welcome"></a>
 </p>
 
+## AutoTapper1 1.5.2 修复
+
+- **编辑不再闪退**：点位编辑表单改用带主题的 context 并加保护，点击编辑不再导致所有悬浮窗消失。
+- **脚本可正常启动**：修复编辑闪退连带导致的“点开始无法运行”。
+- **滑动终点可拖动**：修复第一个滑动点位终点无法移动的问题。
+- **位置锁定**：任何操作都不再挪动悬浮条，位置只由用户拖动决定。
+- **删除末点图标**：改为减号，与加号对应，和红色清空图标区分。
+
 ## AutoTapper1 1.5.1 修复
 
 - **点位颜色**：十字箭头和序号恢复品牌橙，不再显示白色。

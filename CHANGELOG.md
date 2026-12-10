@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.2
+
+- Fixed: editing a point no longer crashes the overlay service (the dialog now uses a themed context with an exception guard).
+- Fixed: the script could not start because the overlay service crashed on edit; startup works again.
+- Fixed: the first swipe point's end handle could not be dragged (tag sentinel collision); replaced with explicit drag targets.
+- Fixed: the floating bar no longer shifts on every action; its position is now locked to where the user dropped it.
+- Fixed passthrough switching to be exception-safe so it cannot abort gesture injection.
+- Changed the delete-last-point icon to a minus sign to match the add button and distinguish it from clear-all.
+
+
 ## 1.5.1
 
 - Restored the brand-orange color for point markers and number badges.
